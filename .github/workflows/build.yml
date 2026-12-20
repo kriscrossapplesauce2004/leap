@@ -31,22 +31,28 @@ jobs:
             target/release/leap
             target/release/leap-viewer
 
-  phone:
-    name: Phone aarch64 (leapd)
+  linux-arm:
+    name: Linux aarch64 (leapd for the phone, leap and leap-viewer for ARM PCs)
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y libgbm-dev
-      - run: cargo test --locked -p leapd -p leap-proto -p leap-client
-      - run: cargo build --release --locked -p leapd -p leap
+      - name: GPUI, OpenH264 and ALSA build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libxcb1-dev libvulkan-dev libfontconfig-dev libfreetype-dev \
+            libssl-dev libasound2-dev libzstd-dev libgbm-dev libegl-dev
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p leapd -p leap -p leap-viewer
       - uses: actions/upload-artifact@v4
         with:
-          name: leapd-linux-aarch64
+          name: leap-linux-aarch64
           path: |
             target/release/leapd
             target/release/leap
+            target/release/leap-viewer
 
   windows:
     name: Windows x86_64 (leap, leap-viewer)
@@ -62,6 +68,22 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: leap-windows-x86_64
+          path: |
+            target/release/leap.exe
+            target/release/leap-viewer.exe
+
+  windows-arm:
+    name: Windows aarch64 (leap, leap-viewer)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p leap-proto -p leap-client -p leap -p leap-viewer
+      - run: cargo build --release --locked -p leap -p leap-viewer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leap-windows-aarch64
           path: |
             target/release/leap.exe
             target/release/leap-viewer.exe

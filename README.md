@@ -95,8 +95,11 @@ sound, `sudo` for `leap reboot` as a non-root user.
 
 ### On your computer
 
-Linux and Windows are supported. CI (`.github/workflows/build.yml`) builds
-`leap` and `leap-viewer` for both, plus `leapd` for the phone. To build them
+Linux and Windows are supported, on x86_64 and on ARM (aarch64). CI
+(`.github/workflows/build.yml`) builds `leap` and `leap-viewer` for all four,
+plus `leapd` for the phone. The aarch64 Linux build carries all three
+binaries, so one download covers the phone and an ARM Linux PC (Snapdragon
+laptops, Asahi Macs, a Raspberry Pi). To build them
 yourself:
 
 ```
@@ -150,7 +153,9 @@ Not yet run on a real phone:
 - Real `/dev/uinput`
 - `pw-record` capturing real sound
 - `leap reboot`
-- The Windows viewer (it type-checks; CI builds it)
+- The Windows viewer (x86_64 type-checks here; CI builds x86_64 and ARM)
+- The aarch64 Linux viewer on real ARM hardware (it ran under qemu-user,
+  mirroring the stand-in phone)
 
 ## Known limits
 
