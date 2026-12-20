@@ -1,0 +1,10 @@
+[package]
+name = "leap-client"
+description = "Connects to a phone's leapd over SSH"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+leap-proto.workspace = true
+anyhow.workspace = true

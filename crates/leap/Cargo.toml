@@ -1,0 +1,20 @@
+[package]
+name = "leap"
+description = "adb-style tool for Denial Mobile phones: shell, files, logs, screenshots, mirroring"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "leap"
+path = "src/main.rs"
+
+[dependencies]
+leap-proto.workspace = true
+leap-client.workspace = true
+anyhow.workspace = true
+clap = { version = "4", features = ["derive", "env"] }
+crossterm = "0.29"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = ["Win32_System_Console", "Win32_Foundation"] }

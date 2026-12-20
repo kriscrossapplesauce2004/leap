@@ -1,0 +1,11 @@
+[package]
+name = "leap-proto"
+description = "Wire protocol shared by leap and leapd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+postcard.workspace = true
+serde_bytes = "0.11"

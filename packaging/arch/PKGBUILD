@@ -1,0 +1,48 @@
+# leapd for Denial Mobile (Arch Linux ARM). Build it on the phone from a
+# clone of this repository:
+#
+#   sudo pacman -S --needed base-devel rust git
+#   git clone <this repo> && cd leap/packaging/arch && makepkg -si
+#
+# Or cross-build elsewhere and use `leap bootstrap` instead (no touch control
+# until the udev rule below is installed).
+pkgname=leapd
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Phone side of leap: shell, files, logs, screen mirroring and control over SSH"
+arch=(aarch64 x86_64)
+license=(MIT)
+depends=(glibc gcc-libs mesa)
+makedepends=(cargo)
+optdepends=(
+  'grim: leap shot'
+  'pipewire: sound in leap mirror (pw-record)'
+  'sudo: leap reboot as a non-root user'
+)
+install=leapd.install
+options=(!lto !debug)
+_root=$startdir/../..
+
+prepare() {
+  cd "$_root"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd "$_root"
+  CARGO_TARGET_DIR="$srcdir/target" cargo build --frozen --release -p leapd
+}
+
+check() {
+  cd "$_root"
+  CARGO_TARGET_DIR="$srcdir/target" cargo test --frozen --release -p leapd -p leap-proto
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/leapd" "$pkgdir/usr/bin/leapd"
+  install -Dm644 "$_root/packaging/70-leapd-uinput.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/70-leapd-uinput.rules"
+  install -Dm644 "$_root/packaging/leapd-uinput.conf" \
+    "$pkgdir/usr/lib/modules-load.d/leapd.conf"
+  install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

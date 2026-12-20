@@ -1,0 +1,4 @@
+# leapd creates a touchscreen, keyboard and pointer through uinput so the
+# viewer on your computer can drive the phone. Phonewave gives the phone's
+# user the `input` group (like every other input device), so do the same here.
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"

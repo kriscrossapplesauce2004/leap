@@ -1,0 +1,18 @@
+[package]
+name = "leapd"
+description = "Phone side of leap: shell, files, logs, screen mirroring and input for Denial Mobile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+leap-proto.workspace = true
+anyhow.workspace = true
+libc.workspace = true
+openh264.workspace = true
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+gbm = { version = "0.18", default-features = false }
+glow = "0.17"
+khronos-egl = { version = "6", features = ["dynamic"] }

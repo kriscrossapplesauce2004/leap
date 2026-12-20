@@ -1,0 +1,26 @@
+[package]
+name = "leap-viewer"
+description = "Mirrors and controls a Denial phone's screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+# GPUI 0.3 needs a recent stable.
+rust-version = "1.100"
+
+[[bin]]
+name = "leap-viewer"
+path = "src/main.rs"
+
+[dependencies]
+leap-proto.workspace = true
+leap-client.workspace = true
+anyhow.workspace = true
+openh264.workspace = true
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+clap = { version = "4", features = ["derive", "env"] }
+cpal = "0.16"
+async-channel = "2"
+image = { version = "0.25", default-features = false }
+smallvec = "1"

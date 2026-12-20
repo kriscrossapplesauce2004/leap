@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/proto", "crates/client", "crates/leapd", "crates/leap", "crates/viewer"]
+# The viewer pulls in GPUI; build it explicitly with `-p leap-viewer`.
+default-members = ["crates/proto", "crates/client", "crates/leapd", "crates/leap"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+leap-proto = { path = "crates/proto" }
+leap-client = { path = "crates/client" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+libc = "0.2"
+openh264 = "0.9"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
