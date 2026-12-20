@@ -13,9 +13,10 @@
 #   LEAP_NO_DEPS=1      don't apt-get the viewer's libraries in Crostini
 #
 # The binaries live on the repository's `binaries` branch. With git, this
-# shallow-clones it into PREFIX/share/leap and links PREFIX/bin/leap to it;
-# run the script again to update (it fetches and resets the clone). Without
-# git it downloads the same files. Nothing else is touched.
+# shallow-clones this platform's files into PREFIX/share/leap and links
+# PREFIX/bin/leap to them; run the script again to update (it fetches and
+# resets the clone). Without git, and in ChromeOS's own shell, it downloads
+# the same files. Nothing else is touched. LEAP_SOURCE=git|download forces one.
 
 set -eu
 
@@ -75,9 +76,9 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 
 fetch() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --retry 3 -o "$2" "$1"
+        curl -fL --retry 3 --progress-bar -o "$2" "$1"
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$2" "$1"
+        wget -q --show-progress -O "$2" "$1" 2>/dev/null || wget -O "$2" "$1"
     else
         die "need git, curl or wget to get leap"
     fi
@@ -87,6 +88,17 @@ plat=$os-$arch
 bin=$PREFIX/bin
 store=$PREFIX/share/leap
 mkdir -p "$bin" "$(dirname "$store")" || die "can't create $bin (try PREFIX=somewhere/writable)"
+
+# ChromeOS's own shell needs two small files: download them. Elsewhere git
+# when it's there (an update is then a small fetch), else download.
+source=${LEAP_SOURCE:-}
+if [ -z "$source" ]; then
+    if [ "$where" != chromeos ] && command -v git >/dev/null 2>&1; then
+        source=git
+    else
+        source=download
+    fi
+fi
 
 if [ -n "${LEAP_TARBALL:-}" ]; then
     [ -f "$LEAP_TARBALL" ] || die "no such file: $LEAP_TARBALL"
@@ -99,24 +111,39 @@ if [ -n "${LEAP_TARBALL:-}" ]; then
         [ -f "$tmp/x/$file" ] && cp "$tmp/x/$file" "$store/$plat/$file"
     done
     cp "$tmp/x/leapd-aarch64" "$store/leapd-aarch64"
-elif command -v git >/dev/null 2>&1 && [ "${LEAP_SOURCE:-git}" = git ]; then
+elif [ "$source" = git ]; then
+    sparse() { # check out only this platform's files
+        git -C "$store" sparse-checkout set --no-cone \
+            "/$plat/" /leapd-aarch64 /LICENSE /README.md /SOURCE
+    }
     if [ -d "$store/.git" ]; then
         say "updating $store"
-        git -C "$store" fetch -q --depth 1 origin "$BRANCH" || die "git fetch failed"
+        git -C "$store" fetch --depth 1 --progress origin "$BRANCH" || die "git fetch failed"
         git -C "$store" reset -q --hard FETCH_HEAD
         git -C "$store" clean -qfdx
     else
         rm -rf "$store"
-        say "cloning the $BRANCH branch of $REPO_URL into $store"
-        git clone -q --depth 1 --single-branch -b "$BRANCH" "$REPO_URL" "$store" ||
-            die "git clone failed"
+        say "getting leap for $plat with git into $store (this platform's files only)"
+        if git clone --depth 1 --single-branch -b "$BRANCH" --filter=blob:none \
+            --no-checkout --progress "$REPO_URL" "$store" &&
+            sparse && git -C "$store" checkout -q "$BRANCH"; then
+            :
+        else
+            say "this git can't fetch just part of it; cloning everything (about 26 MB)"
+            rm -rf "$store"
+            git clone --depth 1 --single-branch -b "$BRANCH" --progress "$REPO_URL" "$store" ||
+                die "git clone failed"
+        fi
     fi
 else
-    say "downloading leap for $plat"
+    say "downloading leap for $plat into $store"
     mkdir -p "$tmp/store/$plat"
+    say "  leap"
     fetch "$RAW_URL/$BRANCH/$plat/leap" "$tmp/store/$plat/leap" || die "download failed"
+    say "  leapd (for the phone)"
     fetch "$RAW_URL/$BRANCH/leapd-aarch64" "$tmp/store/leapd-aarch64" || die "download failed"
     if [ "$os" = linux ] && [ "$where" != chromeos ]; then
+        say "  leap-viewer"
         fetch "$RAW_URL/$BRANCH/$plat/leap-viewer" "$tmp/store/$plat/leap-viewer" ||
             say "warning: couldn't get leap-viewer; leap mirror won't work"
     fi
