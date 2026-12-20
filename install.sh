@@ -7,18 +7,23 @@
 # ChromeOS root shell (developer mode) and on macOS (the CLI; build the
 # viewer on the Mac). Windows: install.ps1. Options, as environment variables:
 #
-#   PREFIX=DIR          install under DIR/bin (default: ~/.local, or /usr/local
+#   PREFIX=DIR          install under DIR (default: ~/.local, or /usr/local
 #                       for root and for the ChromeOS root shell)
-#   LEAP_TARBALL=FILE   install from this tarball instead of downloading
-#   LEAP_VERSION=vX.Y.Z install this release instead of the latest
+#   LEAP_TARBALL=FILE   install from a dist tarball instead of downloading
 #   LEAP_NO_DEPS=1      don't apt-get the viewer's libraries in Crostini
 #
-# From a git clone, `./install.sh` does the same; `PREFIX=$PWD ./install.sh`
-# puts the binaries in the clone's bin/ (add that to PATH).
+# The binaries live on the repository's `binaries` branch. With git, this
+# shallow-clones it into PREFIX/share/leap and links PREFIX/bin/leap to it;
+# run the script again to update (it fetches and resets the clone). Without
+# git it downloads the same files. Nothing else is touched.
 
 set -eu
 
 REPO=kriscrossapplesauce2004/leap
+# Overridable for testing: where the binaries branch is.
+REPO_URL=${LEAP_REPO_URL:-https://github.com/$REPO}
+RAW_URL=${LEAP_RAW_URL:-https://raw.githubusercontent.com/$REPO}
+BRANCH=${LEAP_BRANCH:-binaries}
 
 say() { printf 'leap: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
@@ -70,44 +75,56 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 
 fetch() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fL --retry 3 --progress-bar -o "$2" "$1"
+        curl -fsSL --retry 3 -o "$2" "$1"
     elif command -v wget >/dev/null 2>&1; then
-        wget -q --show-progress -O "$2" "$1"
+        wget -q -O "$2" "$1"
     else
-        die "need curl or wget to download leap"
+        die "need git, curl or wget to get leap"
     fi
 }
 
-asset=leap-$arch-$os.tar.gz
-if [ -n "${LEAP_TARBALL:-}" ]; then
-    tarball=$LEAP_TARBALL
-    [ -f "$tarball" ] || die "no such file: $tarball"
-else
-    if [ -n "${LEAP_VERSION:-}" ]; then
-        url=https://github.com/$REPO/releases/download/$LEAP_VERSION/$asset
-    else
-        url=https://github.com/$REPO/releases/latest/download/$asset
-    fi
-    say "downloading $url"
-    tarball=$tmp/$asset
-    fetch "$url" "$tarball" || die "download failed"
-fi
-
-mkdir "$tmp/x"
-tar -xzf "$tarball" -C "$tmp/x" || die "that tarball is broken"
-src=$tmp/x
-[ -d "$src/leap" ] && src=$src/leap # tolerate a top-level directory
-[ -f "$src/leap" ] || die "the tarball has no leap binary"
-
+plat=$os-$arch
 bin=$PREFIX/bin
-share=$PREFIX/share/leap
-mkdir -p "$bin" "$share" || die "can't create $bin (try PREFIX=somewhere/writable)"
+store=$PREFIX/share/leap
+mkdir -p "$bin" "$(dirname "$store")" || die "can't create $bin (try PREFIX=somewhere/writable)"
 
-put() { # put FILE DEST: atomic, so a running copy isn't clobbered mid-run
-    cp "$1" "$2.new" && chmod 755 "$2.new" && mv -f "$2.new" "$2"
-}
-
-put "$src/leapd-aarch64" "$share/leapd-aarch64"
+if [ -n "${LEAP_TARBALL:-}" ]; then
+    [ -f "$LEAP_TARBALL" ] || die "no such file: $LEAP_TARBALL"
+    mkdir "$tmp/x"
+    tar -xzf "$LEAP_TARBALL" -C "$tmp/x" || die "that tarball is broken"
+    [ -f "$tmp/x/leap" ] || die "the tarball has no leap binary"
+    rm -rf "$store"
+    mkdir -p "$store/$plat"
+    for file in leap leap-viewer; do
+        [ -f "$tmp/x/$file" ] && cp "$tmp/x/$file" "$store/$plat/$file"
+    done
+    cp "$tmp/x/leapd-aarch64" "$store/leapd-aarch64"
+elif command -v git >/dev/null 2>&1 && [ "${LEAP_SOURCE:-git}" = git ]; then
+    if [ -d "$store/.git" ]; then
+        say "updating $store"
+        git -C "$store" fetch -q --depth 1 origin "$BRANCH" || die "git fetch failed"
+        git -C "$store" reset -q --hard FETCH_HEAD
+        git -C "$store" clean -qfdx
+    else
+        rm -rf "$store"
+        say "cloning the $BRANCH branch of $REPO_URL into $store"
+        git clone -q --depth 1 --single-branch -b "$BRANCH" "$REPO_URL" "$store" ||
+            die "git clone failed"
+    fi
+else
+    say "downloading leap for $plat"
+    mkdir -p "$tmp/store/$plat"
+    fetch "$RAW_URL/$BRANCH/$plat/leap" "$tmp/store/$plat/leap" || die "download failed"
+    fetch "$RAW_URL/$BRANCH/leapd-aarch64" "$tmp/store/leapd-aarch64" || die "download failed"
+    if [ "$os" = linux ] && [ "$where" != chromeos ]; then
+        fetch "$RAW_URL/$BRANCH/$plat/leap-viewer" "$tmp/store/$plat/leap-viewer" ||
+            say "warning: couldn't get leap-viewer; leap mirror won't work"
+    fi
+    rm -rf "$store"
+    mv "$tmp/store" "$store"
+fi
+[ -f "$store/$plat/leap" ] || die "no leap for $plat in $store"
+chmod 755 "$store/$plat"/* "$store/leapd-aarch64"
 
 if [ "$where" = chromeos ]; then
     # ChromeOS's own shell: /root and ~/.ssh are read-only, so leap gets a
@@ -115,15 +132,12 @@ if [ "$where" = chromeos ]; then
     # No viewer here: ChromeOS shows no X11 or Wayland apps from this shell
     # (run the installer in Crostini for `leap mirror`).
     etc=$PREFIX/etc/leap
-    mkdir -p "$etc" "$PREFIX/lib/leap"
-    put "$src/leap" "$PREFIX/lib/leap/leap"
-    # leap setup looks for leapd-aarch64 next to the binary it runs as.
-    ln -sf "$share/leapd-aarch64" "$PREFIX/lib/leap/leapd-aarch64"
+    mkdir -p "$etc"
     cat >"$bin/leap.new" <<EOF
 #!/bin/sh
 # leap, with its SSH files and settings where ChromeOS lets us write.
 export LEAP_CONFIG_DIR="$etc"
-exec "$PREFIX/lib/leap/leap" \\
+exec "$store/$plat/leap" \\
     -o IdentityFile="$etc/id_ed25519" \\
     -o UserKnownHostsFile="$etc/known_hosts" \\
     -o StrictHostKeyChecking=accept-new \\
@@ -139,10 +153,13 @@ EOF
         fi
     fi
 else
-    put "$src/leap" "$bin/leap"
-    if [ -f "$src/leap-viewer" ]; then
-        put "$src/leap-viewer" "$bin/leap-viewer"
-    fi
+    # Links into the clone: leap finds leap-viewer and leapd-aarch64 next to
+    # where it really lives, and an update is just a fetch.
+    for file in leap leap-viewer; do
+        if [ -f "$store/$plat/$file" ]; then
+            ln -sfn "$store/$plat/$file" "$bin/$file"
+        fi
+    done
     if [ "$where" = crostini ] && [ -z "${LEAP_NO_DEPS:-}" ] && command -v apt-get >/dev/null 2>&1; then
         say "installing the viewer's libraries (apt)"
         sudo=

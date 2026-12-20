@@ -6,7 +6,9 @@
 # that to your PATH. Windows reaches the phone over Wi-Fi only: the phone's
 # hotspot is the easy way (leap tells you how).
 #
-# Options, as environment variables: LEAP_VERSION=v0.1.0, LEAP_ZIP=path\to.zip
+# The files come from the repository's `binaries` branch. Run it again to
+# update. Option: LEAP_ZIP=path\to\leap-x86_64-windows.zip installs from a
+# dist zip instead.
 
 $ErrorActionPreference = 'Stop'
 $repo = 'kriscrossapplesauce2004/leap'
@@ -21,25 +23,20 @@ $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
 # An x64 PowerShell on ARM64 Windows reports AMD64; the native build is better.
 if ($env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { $arch = 'aarch64' }
 
-$asset = "leap-$arch-windows.zip"
+$raw = "https://raw.githubusercontent.com/$repo/binaries"
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("leap-install-" + [Guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
-    if ($env:LEAP_ZIP) {
-        $zip = $env:LEAP_ZIP
-    } else {
-        $url = if ($env:LEAP_VERSION) {
-            "https://github.com/$repo/releases/download/$($env:LEAP_VERSION)/$asset"
-        } else {
-            "https://github.com/$repo/releases/latest/download/$asset"
-        }
-        Say "downloading $url"
-        $zip = Join-Path $tmp $asset
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
-    }
     $unpacked = Join-Path $tmp 'x'
-    Expand-Archive -Path $zip -DestinationPath $unpacked -Force
+    New-Item -ItemType Directory -Path $unpacked | Out-Null
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    if ($env:LEAP_ZIP) {
+        Expand-Archive -Path $env:LEAP_ZIP -DestinationPath $unpacked -Force
+    } else {
+        Say "downloading leap for windows-$arch"
+        Invoke-WebRequest -UseBasicParsing -Uri "$raw/windows-$arch/leap.exe" -OutFile (Join-Path $unpacked 'leap.exe')
+        Invoke-WebRequest -UseBasicParsing -Uri "$raw/leapd-aarch64" -OutFile (Join-Path $unpacked 'leapd-aarch64')
+    }
 
     $bin = Join-Path $env:LOCALAPPDATA 'leap\bin'
     New-Item -ItemType Directory -Force -Path $bin | Out-Null

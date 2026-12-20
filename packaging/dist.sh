@@ -1,5 +1,8 @@
 #!/bin/sh
-# Builds the release tarballs into target/dist, from an x86_64 Debian/Ubuntu box:
+# Builds everything leap ships into target/dist, from an x86_64 Debian/Ubuntu
+# box: target/dist/tree is the layout of the `binaries` branch that install.sh
+# clones (packaging/publish-binaries.sh pushes it), and the archives are the
+# same files for a GitHub release or for passing around:
 #
 #   leap-x86_64-linux.tar.gz    leap (static), leap-viewer (glibc 2.31+), leapd-aarch64
 #   leap-aarch64-linux.tar.gz   the same for ARM computers
@@ -86,5 +89,19 @@ for target in x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm; do
     (cd "$stage" && zip -q "$zip" leap.exe leapd-aarch64 LICENSE.txt)
     rm -rf "$stage"
 done
+# The binaries branch: one directory per platform, leapd shared.
+tree=$dist/tree
+rm -rf "$tree"
+mkdir -p "$tree"
+cp target/aarch64-unknown-linux-gnu/release/leapd "$tree/leapd-aarch64"
+for arch in x86_64 aarch64; do
+    mkdir -p "$tree/linux-$arch" "$tree/macos-$arch" "$tree/windows-$arch"
+    cp "target/$arch-unknown-linux-musl/release/leap" "$tree/linux-$arch/leap"
+    cp "target/$arch-unknown-linux-gnu/release/leap-viewer" "$tree/linux-$arch/leap-viewer"
+    cp "target/$arch-apple-darwin/release/leap" "$tree/macos-$arch/leap"
+done
+cp target/x86_64-pc-windows-gnu/release/leap.exe "$tree/windows-x86_64/leap.exe"
+cp target/aarch64-pc-windows-gnullvm/release/leap.exe "$tree/windows-aarch64/leap.exe"
+cp LICENSE "$tree/"
 (cd "$dist" && sha256sum leap-*-linux.tar.gz leap-*-macos.tar.gz leap-*-windows.zip >SHA256SUMS)
 ls -l "$dist"

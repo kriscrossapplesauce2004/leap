@@ -1028,13 +1028,15 @@ fn hotspot(
     Ok(code)
 }
 
-/// The phone's leapd as shipped next to leap: in the same directory, or
-/// in share/leap or lib/leap beside the bin directory.
+/// The phone's leapd as shipped next to leap: in the same directory, one
+/// up (the binaries branch), or in share/leap or lib/leap beside bin.
 fn bundled_leapd() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let dir = exe.parent()?;
     let mut candidates = vec![
         dir.join("leapd-aarch64"),
+        // The binaries branch: linux-x86_64/leap next to ../leapd-aarch64.
+        dir.join("../leapd-aarch64"),
         dir.join("../share/leap/leapd-aarch64"),
         dir.join("../lib/leap/leapd-aarch64"),
     ];
@@ -1048,7 +1050,7 @@ fn setup(connection: &Connection, leapd: Option<PathBuf>, no_root: bool) -> Resu
     let leapd = match leapd.or_else(bundled_leapd) {
         Some(path) => path,
         None => bail!(
-            "no leapd-aarch64 next to leap; pass --leapd PATH (it comes in the release tarball)"
+            "no leapd-aarch64 next to leap; pass --leapd PATH (install.sh puts one there)"
         ),
     };
     eprintln!("leap: copying {} to the phone", leapd.display());

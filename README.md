@@ -82,16 +82,24 @@ curl -fsSL https://raw.githubusercontent.com/kriscrossapplesauce2004/leap/main/i
 leap setup
 ```
 
-`install.sh` grabs the release tarball for your CPU (x86_64 or aarch64) and
-puts `leap` and `leap-viewer` in `~/.local/bin` (`/usr/local/bin` as root),
-plus the phone's `leapd` in `share/leap`. `leap setup` then copies that leapd
-to `~/.local/bin` on the phone and, through sudo there (it asks for the phone
-password once), installs the udev rule that lets mirroring touch and type.
-Run both again to update. `PREFIX=dir`, `LEAP_TARBALL=file` and
-`LEAP_VERSION=v0.1.0` change what it does; from a git clone,
-`PREFIX=$PWD ./install.sh` installs into the clone's `bin/`.
+The binaries live on this repository's `binaries` branch (one commit,
+replaced on every build, so it stays small). `install.sh` shallow-clones it
+into `~/.local/share/leap` (`/usr/local/share/leap` as root) and links `leap`
+and `leap-viewer` into `~/.local/bin`; without git it downloads the same files.
+`leap setup` then copies the phone's leapd from there to `~/.local/bin` on the
+phone and, through sudo there (it asks for the phone password once),
+installs the udev rule that lets mirroring touch and type. Run both again to
+update. `PREFIX=dir` installs elsewhere.
 
-The release binaries run on old distros: `leap` is static (musl), and
+Or skip the script: clone the branch anywhere that allows running programs
+and put your platform's directory on PATH. `git pull` updates it.
+
+```
+git clone --depth 1 -b binaries https://github.com/kriscrossapplesauce2004/leap ~/leap
+export PATH="$HOME/leap/linux-$(uname -m):$PATH"
+```
+
+These binaries run on old distros: `leap` is static (musl), and
 `leap-viewer` needs glibc 2.31 or newer plus the system's xcb, xkbcommon,
 Vulkan or GL, and ALSA libraries.
 
@@ -129,7 +137,7 @@ it on your PATH. It needs Windows' OpenSSH client (built into Windows 10 and
 
 Windows reaches the phone over Wi-Fi only (the phone's USB network is CDC ECM,
 which Windows has no driver for), so join the phone's hotspot and run
-`leap setup`; see Pairing. The release has no `leap-viewer.exe`: GPUI's
+`leap setup`; see Pairing. There's no prebuilt `leap-viewer.exe`: GPUI's
 Direct3D shaders need the Windows SDK's `fxc.exe`, so build it on Windows
 (`cargo build --release -p leap-viewer`, then put it next to `leap.exe`) or
 take it from CI.
@@ -163,6 +171,11 @@ sound, `sudo` for `leap reboot`, `leap setup` and `leap tether` as a
 non-root user.
 
 ### From source
+
+`packaging/dist.sh` builds everything the `binaries` branch holds (static
+musl `leap`, a glibc 2.31 viewer, the macOS and Windows CLIs, the phone's
+leapd) from one x86_64 Debian/Ubuntu box, and `packaging/publish-binaries.sh`
+pushes it. For your own machine:
 
 ```
 cargo build --release -p leap -p leap-viewer
