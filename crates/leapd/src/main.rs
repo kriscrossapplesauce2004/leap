@@ -9,9 +9,12 @@ mod audio;
 mod clipboard;
 mod exec;
 mod files;
+mod hotspot;
 mod mirror;
 mod session;
+mod setup;
 mod system;
+mod tether;
 mod uinput;
 
 use std::io::Write;
@@ -31,10 +34,29 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("tether") => {
+            if let Err(error) = tether::main(args.next().as_deref()) {
+                eprintln!("leapd: {error:#}");
+                std::process::exit(1);
+            }
+        }
+        Some("hotspot") => {
+            let rest: Vec<String> = args.collect();
+            if let Err(error) = hotspot::main(&rest) {
+                eprintln!("leapd: {error:#}");
+                std::process::exit(1);
+            }
+        }
+        Some("setup") => {
+            if let Err(error) = setup::main() {
+                eprintln!("leapd: {error:#}");
+                std::process::exit(1);
+            }
+        }
         Some("version" | "--version" | "-V") => println!("leapd {}", env!("CARGO_PKG_VERSION")),
         _ => {
             eprintln!(
-                "usage: leapd serve | info | version\n\n\
+                "usage: leapd serve | info | tether MODE | hotspot on|off|status | setup | version\n\n\
                  leapd is started by `leap` on your computer over SSH; you do not run it yourself."
             );
             std::process::exit(2);

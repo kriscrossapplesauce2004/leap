@@ -1,6 +1,9 @@
 //! leap: an adb-style tool for Denial Mobile phones.
 
+mod config;
+mod pair;
 mod term;
+mod tether;
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -21,7 +24,7 @@ use leap_proto::{CHUNK, ExitStatus, Msg, Pty, RebootTarget, Request};
     version,
     about = "Shell, files, logs, screenshots and screen mirroring for Denial Mobile phones",
     after_help = "The phone is reached over SSH: plugged in over USB it is always 10.77.71.2.\n\
-                  Your SSH keys, agent and ~/.ssh/config apply as usual."
+                  Your SSH keys, agent and ~/.ssh/config apply as usual. First time: `leap setup`."
 )]
 struct Cli {
     #[command(flatten)]
@@ -33,8 +36,10 @@ struct Cli {
 #[derive(Args, Clone)]
 struct Connection {
     /// The phone: an address, user@address, or a ~/.ssh/config alias.
-    #[arg(short = 'H', long, global = true, env = "LEAP_HOST", default_value = DEFAULT_HOST)]
-    host: String,
+    /// Default: the phone `leap pair` remembered, on USB (10.77.71.2) when
+    /// the cable is in, else at its Wi-Fi address.
+    #[arg(short = 'H', long, global = true, env = "LEAP_HOST")]
+    host: Option<String>,
     /// SSH port.
     #[arg(short, long, global = true, env = "LEAP_PORT")]
     port: Option<u16>,
@@ -50,11 +55,36 @@ struct Connection {
 }
 
 impl Connection {
+    /// The phone to talk to: as given, else as `leap pair` remembered it,
+    /// with the remembered account name added to a bare address.
+    fn host(&self) -> String {
+        let saved = config::Saved::load();
+        let host = match &self.host {
+            Some(host) => host.clone(),
+            None => match &saved.wifi {
+                Some(wifi)
+                    if !pair::open(
+                        DEFAULT_HOST,
+                        self.port.unwrap_or(22),
+                        Duration::from_millis(400),
+                    ) =>
+                {
+                    wifi.clone()
+                }
+                _ => DEFAULT_HOST.into(),
+            },
+        };
+        match (pair::split(&host), &saved.user) {
+            ((None, address), Some(user)) if pair::is_ip(address) => format!("{user}@{host}"),
+            _ => host,
+        }
+    }
+
     fn target(&self) -> Target {
         if let Some(local) = &self.local {
             return Target::Local(local.split_whitespace().map(OsString::from).collect());
         }
-        let mut ssh = SshTarget::new(&self.host);
+        let mut ssh = SshTarget::new(self.host());
         ssh.port = self.port;
         ssh.ssh = self.ssh.clone();
         for option in &self.ssh_options {
@@ -70,7 +100,7 @@ impl Connection {
 
     /// The same options, as arguments for leap-viewer.
     fn as_args(&self) -> Vec<OsString> {
-        let mut args: Vec<OsString> = vec!["--host".into(), self.host.clone().into()];
+        let mut args: Vec<OsString> = vec!["--host".into(), self.host().into()];
         if let Some(port) = self.port {
             args.extend(["--port".into(), port.to_string().into()]);
         }
@@ -205,6 +235,52 @@ enum Command {
     /// Copy a leapd binary to ~/.local/bin on the phone (for phones without
     /// the package).
     Bootstrap { leapd: PathBuf },
+    /// Get this computer's SSH key onto the phone (it takes keys only) and
+    /// remember the phone: its account name, and its Wi-Fi address if it's
+    /// not on USB. Walks you through it when it can't reach the phone.
+    Pair,
+    /// Make the phone a Wi-Fi hotspot (sharing its mobile data) and print
+    /// how to join it: the way in for computers without the USB network,
+    /// like Windows. `off` puts the phone's Wi-Fi back.
+    Hotspot {
+        #[arg(value_enum, default_value = "status")]
+        action: HotspotAction,
+        /// Network name (default: leap-<random>).
+        #[arg(long)]
+        ssid: Option<String>,
+        /// Password, 8 or more characters (default: random).
+        #[arg(long)]
+        password: Option<String>,
+    },
+    /// Put leapd on the phone and let it touch and type: pairs first (see
+    /// `leap pair`), copies the leapd
+    /// that came with leap to ~/.local/bin there, then (through sudo) gives
+    /// the input group /dev/uinput. Run it again after updating leap.
+    Setup {
+        /// The leapd to copy (default: the leapd-aarch64 shipped with leap).
+        #[arg(long)]
+        leapd: Option<PathBuf>,
+        /// Skip the sudo part (mirroring is then view-only, unless the
+        /// leapd package or root takes care of /dev/uinput).
+        #[arg(long)]
+        no_root: bool,
+    },
+    /// Share a connection over the USB cable, remembered by the phone across
+    /// plug-ins: `on` (the phone's Wi-Fi or data for this computer),
+    /// `reverse` (this computer's connection for the phone), `off`, `status`.
+    Tether {
+        #[arg(value_enum, default_value = "status")]
+        mode: tether::Mode,
+    },
+    /// This computer's half of `leap tether reverse` (root).
+    #[command(hide = true)]
+    TetherHost {
+        #[arg(value_enum)]
+        action: tether::HostAction,
+        /// Change only the running system (the boot-time unit uses this).
+        #[arg(long)]
+        no_persist: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -213,6 +289,13 @@ enum ClipAction {
     Get,
     /// Set the phone's clipboard to TEXT, or to stdin.
     Set { text: Option<String> },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum HotspotAction {
+    On,
+    Off,
+    Status,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -237,7 +320,12 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<i32> {
-    let connection = cli.connection;
+    let mut connection = cli.connection;
+    // Settle the phone's address once (it may probe the USB link).
+    let explicit = connection.host.is_some();
+    if connection.local.is_none() {
+        connection.host = Some(connection.host());
+    }
     match cli.command {
         Command::Info => info(&connection.connect()?),
         Command::Shell {
@@ -375,6 +463,21 @@ fn run(cli: Cli) -> Result<i32> {
         }
         Command::Clip { action } => clip(&connection.connect()?, action),
         Command::Bootstrap { leapd } => bootstrap(&connection, &leapd),
+        Command::Pair => pair::pair(&connection, explicit).map(|_| 0),
+        Command::Hotspot {
+            action,
+            ssid,
+            password,
+        } => hotspot(&connection.connect()?, action, ssid, password),
+        Command::Setup { leapd, no_root } => {
+            let paired = pair::pair(&connection, explicit)?;
+            connection.host = Some(paired.host);
+            setup(&connection, leapd, no_root)
+        }
+        Command::Tether { mode } => tether::run(&connection.connect()?, mode),
+        Command::TetherHost { action, no_persist } => {
+            tether::host_main(action, !no_persist).map(|()| 0)
+        }
     }
 }
 
@@ -411,7 +514,7 @@ fn info(session: &Session) -> Result<i32> {
 }
 
 /// Runs a command and relays its stdio; returns its exit code.
-fn exec(
+pub(crate) fn exec(
     session: &Session,
     argv: Vec<String>,
     pty: Option<Pty>,
@@ -893,8 +996,105 @@ fn clip(session: &Session, action: ClipAction) -> Result<i32> {
     }
 }
 
+fn hotspot(
+    session: &Session,
+    action: HotspotAction,
+    ssid: Option<String>,
+    password: Option<String>,
+) -> Result<i32> {
+    let mut args = vec!["hotspot".to_string()];
+    match action {
+        HotspotAction::Status => args.push("status".into()),
+        HotspotAction::Off => args.push("off".into()),
+        HotspotAction::On => {
+            let ssid = ssid.unwrap_or_else(|| format!("leap-{}", pair::random(4)));
+            let password = password.unwrap_or_else(|| pair::random(10));
+            if password.len() < 8 || password.len() > 63 {
+                bail!("a Wi-Fi password has 8 to 63 characters");
+            }
+            if ssid.is_empty() || ssid.len() > 32 {
+                bail!("a Wi-Fi name has 1 to 32 bytes");
+            }
+            args.extend(["on".into(), ssid, password]);
+        }
+    }
+    let root = action != HotspotAction::Status;
+    let code = tether::leapd(session, &args, root)?;
+    if code == 0 && action == HotspotAction::On {
+        eprintln!(
+            "leap: once this computer is on that network, `leap pair` finds the phone (it's the gateway there)."
+        );
+    }
+    Ok(code)
+}
+
+/// The phone's leapd as shipped next to leap: in the same directory, or
+/// in share/leap or lib/leap beside the bin directory.
+fn bundled_leapd() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let dir = exe.parent()?;
+    let mut candidates = vec![
+        dir.join("leapd-aarch64"),
+        dir.join("../share/leap/leapd-aarch64"),
+        dir.join("../lib/leap/leapd-aarch64"),
+    ];
+    if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        candidates.push(dir.join("leapd"));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+fn setup(connection: &Connection, leapd: Option<PathBuf>, no_root: bool) -> Result<i32> {
+    let leapd = match leapd.or_else(bundled_leapd) {
+        Some(path) => path,
+        None => bail!(
+            "no leapd-aarch64 next to leap; pass --leapd PATH (it comes in the release tarball)"
+        ),
+    };
+    eprintln!("leap: copying {} to the phone", leapd.display());
+    if bootstrap_quiet(connection, &leapd)? != 0 {
+        return Ok(1);
+    }
+    if no_root {
+        eprintln!("leap: skipped the sudo part; mirroring stays view-only unless /dev/uinput is yours");
+        return Ok(0);
+    }
+    eprintln!("leap: giving the input group /dev/uinput on the phone (sudo may ask for your phone password)");
+    let session = connection.connect()?;
+    let script = "l=\"$HOME/.local/bin/leapd\"; \
+        if [ \"$(id -u)\" = 0 ]; then exec \"$l\" setup; else exec sudo \"$l\" setup; fi";
+    let pty = std::io::stdin().is_terminal().then(term::size);
+    let code = exec(
+        &session,
+        vec!["/bin/sh".into(), "-c".into(), script.into()],
+        pty,
+        Vec::new(),
+        false,
+    )?;
+    if code != 0 {
+        bail!("the sudo part failed; run `leap setup` again, or `leap setup --no-root` for view-only mirroring");
+    }
+    drop(session);
+    let session = connection.connect()?;
+    if session.info.input {
+        eprintln!("leap: all set. Try `leap mirror`, `leap shell` or `leap tether on`.");
+    } else {
+        eprintln!(
+            "leap: leapd is in, but {} can't write /dev/uinput yet: is it in the input group? (`id` on the phone)",
+            session.info.user
+        );
+    }
+    Ok(0)
+}
+
 /// Copies leapd with plain ssh, before leapd exists on the phone.
 fn bootstrap(connection: &Connection, leapd: &Path) -> Result<i32> {
+    let code = bootstrap_quiet(connection, leapd)?;
+    eprintln!("leap: leapd is in ~/.local/bin on the phone. Mirroring input needs /dev/uinput access: run `leap setup --leapd {}`, install the leapd package, or connect as root.", leapd.display());
+    Ok(code)
+}
+
+fn bootstrap_quiet(connection: &Connection, leapd: &Path) -> Result<i32> {
     let Target::Ssh(ssh) = connection.target() else {
         bail!("bootstrap needs SSH");
     };
@@ -914,8 +1114,7 @@ fn bootstrap(connection: &Connection, leapd: &Path) -> Result<i32> {
         .status()
         .context("could not run ssh")?;
     if !status.success() {
-        bail!("bootstrap failed");
+        bail!("copying leapd failed");
     }
-    eprintln!("leap: leapd is in ~/.local/bin on the phone. Mirroring input needs /dev/uinput access: install the leapd package for its udev rule, or connect as root.");
     Ok(0)
 }

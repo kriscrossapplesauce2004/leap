@@ -16,5 +16,8 @@ anyhow.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = "0.29"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.60", features = ["Win32_System_Console", "Win32_Foundation"] }

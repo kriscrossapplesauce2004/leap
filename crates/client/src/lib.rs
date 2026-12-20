@@ -103,7 +103,7 @@ impl Session {
             let status = child.wait().ok();
             return Err(match (target, status.and_then(|status| status.code())) {
                 (Target::Ssh(ssh), Some(255)) => anyhow!(
-                    "ssh could not connect to {}. Is the phone plugged in (USB: {DEFAULT_HOST}) and is your key on it?",
+                    "ssh could not connect to {}. Is the phone plugged in (USB: {DEFAULT_HOST}) or on Wi-Fi, and is your key on it? `leap pair` sorts out both.",
                     ssh.host
                 ),
                 (Target::Ssh(_), Some(127)) => anyhow!(

@@ -836,6 +836,8 @@ impl Render for Viewer {
 }
 
 fn main() {
+    // RUST_LOG=info shows which GPU GPUI picks, and why it skips the others.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("off")).init();
     let args = Args::parse();
     let options = args.options();
     let host = match &args.local {

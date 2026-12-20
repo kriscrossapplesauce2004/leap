@@ -87,3 +87,26 @@ jobs:
           path: |
             target/release/leap.exe
             target/release/leap-viewer.exe
+
+  macos:
+    name: macOS arm64 + x86_64 (leap, leap-viewer)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      # GPUI's runtime_shaders (set in crates/viewer) skips Xcode's Metal
+      # compiler, so the Command Line Tools are enough.
+      - run: cargo test --locked -p leap-proto -p leap-client -p leap -p leap-viewer
+      - run: cargo build --release --locked -p leap -p leap-viewer
+      - run: cargo build --release --locked -p leap -p leap-viewer --target x86_64-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: leap-macos
+          path: |
+            target/release/leap
+            target/release/leap-viewer
+            target/x86_64-apple-darwin/release/leap
+            target/x86_64-apple-darwin/release/leap-viewer

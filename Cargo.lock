@@ -1460,6 +1460,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "env_filter"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "288efae2d67fb0418d01f837feb55c7a9cdc4c5db38d3dee91324a1c7ec6fd31"
+dependencies = [
+ "log",
+ "regex",
+]
+
+[[package]]
+name = "env_logger"
+version = "0.11.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75847ee931171ade8f5ed56a733d210d192a925283b9f32a7cff9d50cd82fe47"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "env_filter",
+ "log",
+]
+
+[[package]]
 name = "equator"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3020,6 +3042,7 @@ dependencies = [
  "crossterm",
  "leap-client",
  "leap-proto",
+ "libc",
  "windows-sys 0.60.2",
 ]
 
@@ -3048,6 +3071,7 @@ dependencies = [
  "async-channel",
  "clap",
  "cpal",
+ "env_logger",
  "gpui",
  "gpui_platform",
  "image",
