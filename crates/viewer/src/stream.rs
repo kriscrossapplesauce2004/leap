@@ -10,8 +10,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use async_channel::Sender;
-use gpui::RenderImage;
-use image::{Frame, RgbaImage};
 use leap_client::{Session, Target};
 use leap_proto::{DeviceInfo, Msg, MirrorOptions, Request, Video};
 use leap_proto::mux::ChannelSender;
@@ -45,9 +43,16 @@ pub enum Event {
     Closed,
 }
 
+/// A decoded frame: BGRA, 4 bytes a pixel, no padding.
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
 /// The newest decoded frame, waiting for the window to take it. Older ones
 /// it never got to are simply replaced: there's no point painting the past.
-pub type Latest = Arc<Mutex<Option<Arc<RenderImage>>>>;
+pub type Latest = Arc<Mutex<Option<Picture>>>;
 
 pub struct Options {
     pub target: Target,
@@ -96,7 +101,7 @@ fn run(options: &Options, events: &Sender<Event>, latest: &Latest) -> Result<()>
         // Watching beats nothing; say why touch is dead.
         mirror.control = false;
         let _ = events.send_blocking(Event::Notice(
-            "View only: leapd can't write /dev/uinput. Install the leapd package (udev rule) and replug, or load the uinput module.".into(),
+            "View only: leapd can't write /dev/uinput. Run `leap setup`.".into(),
         ));
     }
     let (channel, ..) = session.open(Request::Mirror(mirror.clone()))?;
@@ -182,10 +187,12 @@ fn run(options: &Options, events: &Sender<Event>, latest: &Latest) -> Result<()>
                             },
                             &mut pixels,
                         );
-                        let image = RgbaImage::from_raw(width as u32, height as u32, std::mem::take(&mut pixels))
-                            .context("frame buffer size")?;
-                        let image = Arc::new(RenderImage::new([Frame::new(image)]));
-                        let fresh = latest.lock().unwrap().replace(image).is_none();
+                        let picture = Picture {
+                            width: width as u32,
+                            height: height as u32,
+                            bgra: std::mem::take(&mut pixels),
+                        };
+                        let fresh = latest.lock().unwrap().replace(picture).is_none();
                         if fresh {
                             let _ = events.send_blocking(Event::Frame);
                         }

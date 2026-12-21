@@ -172,6 +172,8 @@ export LEAP_CONFIG_DIR="$etc"
 if [ -x "$store/$plat/leap-viewer-wayland" ]; then
     export LEAP_VIEWER="$store/$plat/leap-viewer-wayland"
 fi
+# ChromeOS's GPU drivers can't present to Wayland: draw on the CPU.
+export LEAP_VIEWER_SHM="\${LEAP_VIEWER_SHM:-1}"
 if [ -z "\${WAYLAND_DISPLAY:-}" ] && [ -S /run/chrome/wayland-0 ]; then
     export WAYLAND_DISPLAY=/run/chrome/wayland-0
     export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/chrome}"

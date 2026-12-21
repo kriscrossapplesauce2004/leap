@@ -34,6 +34,7 @@ x11 = ["gpui_platform/x11"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "0.3", features = ["wayland"] }
+smithay-client-toolkit = "0.20"
 
 # Metal shaders compiled when the app starts: building then needs only the
 # Command Line Tools, not all of Xcode.

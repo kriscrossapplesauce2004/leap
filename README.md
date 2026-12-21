@@ -120,7 +120,10 @@ Two ways, both handled by `install.sh`:
   leap and a Wayland-only viewer into `/usr/local`, which is writable and
   allowed to run programs. `leap mirror` opens its window through Chrome's own
   Wayland server (`/run/chrome/wayland-0`); ChromeOS has no X11 libraries,
-  hence the separate build. `/root` is read-only, so
+  hence the separate build. ChromeOS's GPU drivers can't draw into a Wayland
+  window, so there the viewer paints on the CPU into shared memory (no
+  clipboard sync in that mode yet; touchscreen fingers go over as multitouch,
+  keys as raw key codes). `/root` is read-only, so
   `leap` there is a wrapper that keeps its SSH key and known hosts in
   `/usr/local/etc/leap`. The installer makes a key and prints it: put it on
   the phone. This shell sees the USB cable directly.
@@ -340,7 +343,8 @@ Other leapd environment variables:
 
 `RUST_LOG=info leap-viewer …` (or before `leap mirror`) shows which GPU the
 viewer picks and why it skips the others, the first thing to check when it
-says it can't open a window.
+says it can't open a window. When it can't, on Wayland it switches by itself
+to drawing on the CPU; `LEAP_VIEWER_SHM=1` goes straight there.
 
 On the computer, `LEAP_LOCAL="leapd serve"` talks to a local leapd instead of
 ssh, which is how the tests above run without a phone.

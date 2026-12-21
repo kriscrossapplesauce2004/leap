@@ -5,6 +5,8 @@
 mod audio;
 mod keymap;
 mod stream;
+#[cfg(target_os = "linux")]
+mod wl;
 mod yuv;
 
 use std::cell::Cell;
@@ -48,9 +50,10 @@ struct Args {
     /// Run this command and talk to it instead of ssh (testing).
     #[arg(long, env = "LEAP_LOCAL", hide = true)]
     local: Option<String>,
-    /// Shorter side of the video in pixels (0: native).
-    #[arg(long, default_value_t = 1080)]
-    size: u32,
+    /// Shorter side of the video in pixels (0: native). Default 1080, or
+    /// 720 when drawing without the GPU.
+    #[arg(long)]
+    size: Option<u32>,
     #[arg(long, default_value_t = 60)]
     fps: u32,
     /// Hardware encoder bitrate in Mbit/s.
@@ -68,7 +71,8 @@ struct Args {
 }
 
 impl Args {
-    fn options(&self) -> Options {
+    /// `cpu`: frames get scaled on the CPU, so a smaller video by default.
+    fn options(&self, cpu: bool) -> Options {
         let target = match &self.local {
             Some(local) => Target::Local(local.split_whitespace().map(OsString::from).collect()),
             None => {
@@ -85,7 +89,7 @@ impl Args {
         Options {
             target,
             mirror: MirrorOptions {
-                size: self.size,
+                size: self.size.unwrap_or(if cpu { 720 } else { 1080 }),
                 fps: self.fps.clamp(1, 240),
                 bitrate: self.mbps.clamp(1, 200) * 1_000_000,
                 control: !self.no_control,
@@ -267,7 +271,11 @@ impl Viewer {
                 self.fit_window(width, height, window);
             }
             Event::Frame => {
-                let image = self.latest.lock().unwrap().take();
+                let picture = self.latest.lock().unwrap().take();
+                let image = picture.and_then(|picture| {
+                    image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)
+                        .map(|image| Arc::new(RenderImage::new([image::Frame::new(image)])))
+                });
                 if let Some(image) = image {
                     self.screen_off = false;
                     self.status = None;
@@ -839,11 +847,21 @@ fn main() {
     // RUST_LOG=info shows which GPU GPUI picks, and why it skips the others.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("off")).init();
     let args = Args::parse();
-    let options = args.options();
     let host = match &args.local {
         Some(_) => "the local leapd".to_string(),
         None => args.host.clone(),
     };
+    // LEAP_VIEWER_SHM=1: a plain Wayland window drawn on the CPU, for
+    // compositors the GPU driver can't present to (ChromeOS's own shell).
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("LEAP_VIEWER_SHM").is_some_and(|value| !value.is_empty() && value != "0") {
+        if let Err(error) = wl::run(args.options(true), host) {
+            eprintln!("leap-viewer: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let options = args.options(false);
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(420.), px(860. + TOOLBAR)), cx);
         let window = cx.open_window(
@@ -864,6 +882,19 @@ fn main() {
         cx.spawn(async move |cx| {
             if let Err(error) = window.await {
                 eprintln!("leap-viewer: could not open a window: {error:#}");
+                #[cfg(target_os = "linux")]
+                if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                    // Usually a GPU driver that can't present to Wayland:
+                    // the plain window needs none.
+                    eprintln!("leap-viewer: drawing without the GPU instead");
+                    let status = std::env::current_exe().and_then(|exe| {
+                        std::process::Command::new(exe)
+                            .args(std::env::args_os().skip(1))
+                            .env("LEAP_VIEWER_SHM", "1")
+                            .status()
+                    });
+                    std::process::exit(status.ok().and_then(|status| status.code()).unwrap_or(1));
+                }
                 cx.update(|cx| cx.quit());
             }
         })
