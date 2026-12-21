@@ -29,7 +29,7 @@ use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{
     wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface, wl_touch,
 };
-use smithay_client_toolkit::reexports::client::{Connection, QueueHandle};
+use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
 use smithay_client_toolkit::reexports::csd_frame::WindowState;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers};
@@ -88,6 +88,13 @@ enum MouseTouch {
 }
 
 pub fn run(options: Options, host: String) -> Result<()> {
+    // Keys go over as raw codes, so compose sequences are never used; and
+    // ChromeOS's libxkbcommon is older than its own Compose file, which
+    // fills the terminal with errors. An empty table instead. No other
+    // threads exist yet.
+    if std::env::var_os("XCOMPOSEFILE").is_none() {
+        unsafe { std::env::set_var("XCOMPOSEFILE", "/dev/null") };
+    }
     let connection = Connection::connect_to_env()
         .context("no Wayland display (WAYLAND_DISPLAY, XDG_RUNTIME_DIR)")?;
     let (globals, queue) = registry_queue_init(&connection).context("Wayland registry")?;
@@ -192,9 +199,21 @@ pub fn run(options: Options, host: String) -> Result<()> {
     };
     app.connect();
     while !app.exit {
-        event_loop
-            .dispatch(None, &mut app)
-            .context("Wayland connection")?;
+        if let Err(error) = event_loop.dispatch(None, &mut app) {
+            // A broken pipe alone says nothing: the compositor said why
+            // it hung up, if it did.
+            if let Some(protocol) = connection.protocol_error() {
+                return Err(anyhow!(
+                    "the compositor closed the window: {} (on {}@{}, code {}). \
+                     WAYLAND_DEBUG=1 shows the requests that led to it.",
+                    protocol.message,
+                    protocol.object_interface,
+                    protocol.object_id,
+                    protocol.code
+                ));
+            }
+            return Err(anyhow!(error).context("Wayland connection"));
+        }
     }
     Ok(())
 }
@@ -522,7 +541,7 @@ impl App {
 
     fn set_cursor(&mut self, pointer: &wl_pointer::WlPointer, serial: u32) {
         // Chrome's server has no cursor themes to offer; draw an arrow.
-        let scale = self.scale.max(1);
+        let scale = if self.cursor.version() >= 3 { self.scale.max(1) } else { 1 };
         let size = 16 * scale;
         if self.cursor_buffer.as_ref().is_none_or(|(at, _)| *at != scale) {
             let Ok((buffer, canvas)) =
@@ -536,11 +555,13 @@ impl App {
         let Some((_, buffer)) = &self.cursor_buffer else {
             return;
         };
-        self.cursor.set_buffer_scale(scale);
+        if self.cursor.version() >= 3 {
+            self.cursor.set_buffer_scale(scale);
+        }
         if buffer.attach_to(&self.cursor).is_err() {
             return;
         }
-        self.cursor.damage_buffer(0, 0, size, size);
+        damage_all(&self.cursor, size, size, scale);
         self.cursor.commit();
         pointer.set_cursor(serial, Some(&self.cursor), 0, 0);
     }
@@ -549,7 +570,8 @@ impl App {
 
     fn draw(&mut self) {
         self.dirty = false;
-        let scale = self.scale.max(1) as u32;
+        // Buffer scales came with wl_compositor version 3.
+        let scale = if self.window.wl_surface().version() >= 3 { self.scale.max(1) as u32 } else { 1 };
         let width = self.width.max(1) * scale;
         let height = self.height.max(1) * scale;
         let stride = width as i32 * 4;
@@ -651,8 +673,10 @@ impl App {
         }
 
         let surface = self.window.wl_surface().clone();
-        surface.set_buffer_scale(scale as i32);
-        surface.damage_buffer(0, 0, width as i32, height as i32);
+        if surface.version() >= 3 {
+            surface.set_buffer_scale(scale as i32);
+        }
+        damage_all(&surface, width as i32, height as i32, scale as i32);
         surface.frame(&self.qh, surface.clone());
         if buffer.attach_to(&surface).is_err() {
             return;
@@ -660,6 +684,20 @@ impl App {
         self.window.commit();
         self.waiting = true;
         self.buffer = Some(buffer);
+    }
+}
+
+/// Damages a whole surface: in buffer pixels where the compositor knows
+/// how (wl_compositor version 4), else in surface units. The Rust Wayland
+/// backend sends a request the object's version doesn't have without a
+/// word, and the compositor then hangs up: every versioned request here is
+/// checked first. (Chrome's own server is old.)
+fn damage_all(surface: &wl_surface::WlSurface, width: i32, height: i32, scale: i32) {
+    if surface.version() >= 4 {
+        surface.damage_buffer(0, 0, width, height);
+    } else {
+        let scale = scale.max(1);
+        surface.damage(0, 0, width / scale, height / scale);
     }
 }
 
@@ -1078,17 +1116,26 @@ impl SeatHandler for App {
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
         match capability {
             Capability::Keyboard => {
-                if let Some(keyboard) = self.keyboard.take() {
+                // release() came with wl_seat version 3; older ones just drop.
+                if let Some(keyboard) = self.keyboard.take()
+                    && keyboard.version() >= 3
+                {
                     keyboard.release();
                 }
             }
             Capability::Pointer => {
-                if let Some(pointer) = self.pointer.take() {
+                // release() came with wl_seat version 3; older ones just drop.
+                if let Some(pointer) = self.pointer.take()
+                    && pointer.version() >= 3
+                {
                     pointer.release();
                 }
             }
             Capability::Touch => {
-                if let Some(touch) = self.touch.take() {
+                // release() came with wl_seat version 3; older ones just drop.
+                if let Some(touch) = self.touch.take()
+                    && touch.version() >= 3
+                {
                     touch.release();
                 }
             }
