@@ -117,8 +117,10 @@ Two ways, both handled by `install.sh`:
   `leap tether on`). Until then use the phone's Wi-Fi address:
   `leap -H 192.168.1.50 setup`, `leap -H 192.168.1.50 tether on`.
 - In ChromeOS's root shell (developer mode, `sudo su`): the one-liner installs
-  the CLI only (no viewer: that shell can't show windows) into `/usr/local`,
-  which is writable and allowed to run programs. `/root` is read-only, so
+  leap and a Wayland-only viewer into `/usr/local`, which is writable and
+  allowed to run programs. `leap mirror` opens its window through Chrome's own
+  Wayland server (`/run/chrome/wayland-0`); ChromeOS has no X11 libraries,
+  hence the separate build. `/root` is read-only, so
   `leap` there is a wrapper that keeps its SSH key and known hosts in
   `/usr/local/etc/leap`. The installer makes a key and prints it: put it on
   the phone. This shell sees the USB cable directly.
