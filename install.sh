@@ -142,7 +142,12 @@ else
     fetch "$RAW_URL/$BRANCH/$plat/leap" "$tmp/store/$plat/leap" || die "download failed"
     say "  leapd (for the phone)"
     fetch "$RAW_URL/$BRANCH/leapd-aarch64" "$tmp/store/leapd-aarch64" || die "download failed"
-    if [ "$os" = linux ] && [ "$where" != chromeos ]; then
+    if [ "$where" = chromeos ]; then
+        # Chrome's Wayland, no X11 libraries: the build without X11.
+        say "  leap-viewer (Wayland only, for ChromeOS)"
+        fetch "$RAW_URL/$BRANCH/$plat/leap-viewer-wayland" "$tmp/store/$plat/leap-viewer-wayland" ||
+            say "warning: couldn't get leap-viewer; leap mirror won't work"
+    elif [ "$os" = linux ]; then
         say "  leap-viewer"
         fetch "$RAW_URL/$BRANCH/$plat/leap-viewer" "$tmp/store/$plat/leap-viewer" ||
             say "warning: couldn't get leap-viewer; leap mirror won't work"
@@ -156,14 +161,21 @@ chmod 755 "$store/$plat"/* "$store/leapd-aarch64"
 if [ "$where" = chromeos ]; then
     # ChromeOS's own shell: /root and ~/.ssh are read-only, so leap gets a
     # wrapper that keeps its SSH key and known_hosts under PREFIX/etc/leap.
-    # No viewer here: ChromeOS shows no X11 or Wayland apps from this shell
-    # (run the installer in Crostini for `leap mirror`).
+    # The viewer talks to Chrome's own Wayland server, whose socket this
+    # shell doesn't know about by itself.
     etc=$PREFIX/etc/leap
     mkdir -p "$etc"
     cat >"$bin/leap.new" <<EOF
 #!/bin/sh
 # leap, with its SSH files and settings where ChromeOS lets us write.
 export LEAP_CONFIG_DIR="$etc"
+if [ -x "$store/$plat/leap-viewer-wayland" ]; then
+    export LEAP_VIEWER="$store/$plat/leap-viewer-wayland"
+fi
+if [ -z "\${WAYLAND_DISPLAY:-}" ] && [ -S /run/chrome/wayland-0 ]; then
+    export WAYLAND_DISPLAY=/run/chrome/wayland-0
+    export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/chrome}"
+fi
 exec "$store/$plat/leap" \\
     -o IdentityFile="$etc/id_ed25519" \\
     -o UserKnownHostsFile="$etc/known_hosts" \\

@@ -883,11 +883,15 @@ fn mirror(args: Vec<OsString>) -> Result<i32> {
     } else {
         "leap-viewer"
     };
+    // LEAP_VIEWER: ChromeOS's wrapper picks the Wayland-only build.
+    let chosen = std::env::var_os("LEAP_VIEWER")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
         .filter(|path| path.exists());
-    let program = beside.unwrap_or_else(|| PathBuf::from(name));
+    let program = chosen.or(beside).unwrap_or_else(|| PathBuf::from(name));
     let status = std::process::Command::new(&program)
         .args(args)
         .status()

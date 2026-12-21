@@ -45,6 +45,22 @@ done
 # --allow-shlib-undefined. CXXSTDLIB=c++ links zig's libc++ statically
 # (OpenH264 is C++), so no newer libstdc++ is needed either.
 export CXXSTDLIB=c++
+# First without X11, for ChromeOS's own shell (Wayland only, no xcb or
+# xkbcommon-x11 there). Cargo keeps both feature sets' builds side by side.
+mkdir -p target/wayland
+for arch in x86_64 aarch64; do
+    if [ "$arch" = aarch64 ]; then
+        export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig \
+            PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+        flags="-C link-arg=-Wl,--allow-shlib-undefined -L /usr/lib/aarch64-linux-gnu"
+    else
+        flags="-C link-arg=-Wl,--allow-shlib-undefined"
+    fi
+    RUSTFLAGS="$flags" cargo zigbuild --release -p leap-viewer --no-default-features \
+        --target "$arch-unknown-linux-gnu.$GLIBC"
+    cp "target/$arch-unknown-linux-gnu/release/leap-viewer" "target/wayland/leap-viewer-$arch"
+    unset PKG_CONFIG_ALLOW_CROSS PKG_CONFIG_PATH PKG_CONFIG_LIBDIR
+done
 RUSTFLAGS="-C link-arg=-Wl,--allow-shlib-undefined" \
     cargo zigbuild --release -p leap-viewer --target "x86_64-unknown-linux-gnu.$GLIBC"
 PKG_CONFIG_ALLOW_CROSS=1 \
@@ -98,6 +114,7 @@ for arch in x86_64 aarch64; do
     mkdir -p "$tree/linux-$arch" "$tree/macos-$arch" "$tree/windows-$arch"
     cp "target/$arch-unknown-linux-musl/release/leap" "$tree/linux-$arch/leap"
     cp "target/$arch-unknown-linux-gnu/release/leap-viewer" "$tree/linux-$arch/leap-viewer"
+    cp "target/wayland/leap-viewer-$arch" "$tree/linux-$arch/leap-viewer-wayland"
     cp "target/$arch-apple-darwin/release/leap" "$tree/macos-$arch/leap"
 done
 cp target/x86_64-pc-windows-gnu/release/leap.exe "$tree/windows-x86_64/leap.exe"

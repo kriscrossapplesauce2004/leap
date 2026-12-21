@@ -260,17 +260,44 @@ fn plain_options(connection: &Connection) -> Vec<String> {
         .collect()
 }
 
+/// A sh script that adds `key` to ~/.ssh/authorized_keys once.
+fn append_script(key: &str) -> String {
+    format!(
+        "set -e; k='{key}'; umask 077; mkdir -p \"$HOME/.ssh\"; \
+         touch \"$HOME/.ssh/authorized_keys\"; \
+         grep -qxF \"$k\" \"$HOME/.ssh/authorized_keys\" || printf '%s\\n' \"$k\" >> \"$HOME/.ssh/authorized_keys\"; \
+         chmod 700 \"$HOME/.ssh\"; chmod 600 \"$HOME/.ssh/authorized_keys\""
+    )
+}
+
+/// Writes leap's key into authorized_keys through leap's own login. That
+/// login can work for a while without it (a short-lived certificate, a key
+/// line with an expiry-time, a temporary trick): this makes it last.
+fn keep_key(connection: &Connection, host: &str, key: &str) -> Result<(), String> {
+    let mut probe = connection.clone();
+    probe.host = Some(host.to_string());
+    let Target::Ssh(ssh) = probe.target() else {
+        return Ok(());
+    };
+    let output = ssh
+        .command(&append_script(key))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output()
+        .map_err(|error| format!("could not run ssh: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(last_line(&output.stderr))
+    }
+}
+
 /// Adds `key` to the phone's authorized_keys through ssh as the person
 /// already logs in (their keys, agent and ~/.ssh/config; on a terminal ssh
 /// may ask for a key's passphrase). Err with what ssh said when that
 /// doesn't get in either.
 fn add_key_with_existing_login(connection: &Connection, host: &str, key: &str) -> Result<(), String> {
-    let script = format!(
-        "set -e; k='{key}'; umask 077; mkdir -p \"$HOME/.ssh\"; \
-         touch \"$HOME/.ssh/authorized_keys\"; \
-         grep -qxF \"$k\" \"$HOME/.ssh/authorized_keys\" || printf '%s\\n' \"$k\" >> \"$HOME/.ssh/authorized_keys\"; \
-         chmod 700 \"$HOME/.ssh\"; chmod 600 \"$HOME/.ssh/authorized_keys\""
-    );
+    let script = append_script(key);
     let mut ssh = Command::new(&connection.ssh);
     ssh.args(["-T", "-o", "ConnectTimeout=6"]);
     if !std::io::stdin().is_terminal() {
@@ -502,6 +529,11 @@ pub fn pair(connection: &Connection, explicit: bool) -> Result<Paired> {
     match try_log_in(connection, &host) {
         Ok(()) => {
             eprintln!("leap: it works");
+            let (_, key) = local_key(connection)?;
+            match keep_key(connection, &host, &key) {
+                Ok(()) => eprintln!("leap: leap's key is in the phone's ~/.ssh/authorized_keys for good"),
+                Err(said) => eprintln!("leap: warning: couldn't write leap's key to ~/.ssh/authorized_keys ({said})"),
+            }
             remember(&user);
             return Ok(Paired { host });
         }
