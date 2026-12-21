@@ -163,7 +163,12 @@ fn run(options: &Options, events: &Sender<Event>, latest: &Latest) -> Result<()>
                     encoder,
                 });
             }
-            Msg::Video(Video::Frame { data, .. }) => {
+            Msg::Video(Video::Frame { data, key, .. }) => {
+                // After errors, start from the key frame with a clean decoder
+                // rather than one that may still hold the broken state.
+                if failures > 0 && key {
+                    decoder = Decoder::new()?;
+                }
                 // Every frame has to go through the decoder (later ones
                 // depend on it), but only the newest is worth converting.
                 let behind = queue

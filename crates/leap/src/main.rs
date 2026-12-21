@@ -4,6 +4,8 @@ mod config;
 mod pair;
 mod term;
 mod tether;
+#[cfg(target_os = "linux")]
+mod usbnet;
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -323,6 +325,21 @@ fn run(cli: Cli) -> Result<i32> {
     let mut connection = cli.connection;
     // Settle the phone's address once (it may probe the USB link).
     let explicit = connection.host.is_some();
+    // ChromeOS's own shell drops the phone's USB link now and then: put it
+    // back before choosing between USB and Wi-Fi, and keep it up meanwhile.
+    #[cfg(target_os = "linux")]
+    if connection.local.is_none()
+        && usbnet::applies(connection.host.as_deref())
+        && usbnet::look_after()
+    {
+        // A link just brought up takes a moment to carry anything.
+        let port = connection.port.unwrap_or(22);
+        for _ in 0..10 {
+            if pair::open(DEFAULT_HOST, port, Duration::from_millis(300)) {
+                break;
+            }
+        }
+    }
     if connection.local.is_none() {
         connection.host = Some(connection.host());
     }

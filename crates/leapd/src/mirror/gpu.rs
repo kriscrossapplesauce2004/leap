@@ -117,6 +117,8 @@ struct Gpu {
     width: u32,
     height: u32,
     targets: Targets,
+    /// CHROMA, or CHROMA_SWAPPED where this driver needs it.
+    chroma: [f32; 16],
 }
 
 const VERTEX_SHADER: &str = r#"#version 300 es
@@ -200,6 +202,25 @@ const CHROMA: [f32; 16] = [
     0.0,
     1.0,
 ];
+
+/// CHROMA with Cr into red and Cb into green, for drivers that lay GR88 out
+/// the other way round (red in the high byte): found by `chroma_order`.
+const CHROMA_SWAPPED: [f32; 16] = {
+    let mut m = CHROMA;
+    let mut i = 0;
+    while i < 4 {
+        let t = m[i];
+        m[i] = m[4 + i];
+        m[4 + i] = t;
+        i += 1;
+    }
+    m
+};
+
+/// DMA_BUF_IOCTL_SYNC and its flags.
+const DMA_BUF_IOCTL_SYNC: libc::c_ulong = 0x4008_6200;
+const DMA_BUF_SYNC_READ: u64 = 1;
+const DMA_BUF_SYNC_END: u64 = 4;
 
 impl Gpu {
     /// A GPU that scales to `width`x`height`, into the encoder buffers in
@@ -316,6 +337,7 @@ impl Gpu {
             width,
             height,
             targets: Targets::Nv12(Vec::new()),
+            chroma: CHROMA,
         };
         gpu.targets = match (readback, nv12) {
             (Some(framebuffer), _) => Targets::Readback(framebuffer),
@@ -327,7 +349,113 @@ impl Gpu {
             ),
             (None, None) => unreachable!("a readback target exists without NV12 buffers"),
         };
+        if let (Targets::Nv12(targets), Some((buffers, layout))) = (&gpu.targets, nv12)
+            && let (Some(target), Some(fd)) = (targets.first(), buffers.first())
+        {
+            let chroma = gpu.chroma_order(target, fd, layout);
+            gpu.chroma = chroma;
+        }
         Ok(gpu)
+    }
+
+    /// Which way round this driver writes NV12's chroma bytes through a
+    /// GR88 target. By the DRM fourcc, red is the low byte (Cb, as NV12
+    /// wants); a driver that disagrees gives the picture red and blue
+    /// swapped. So: draw pure red into an encoder buffer and read the bytes
+    /// back (Cb about 102, Cr about 240). LEAPD_CHROMA=normal|swap decides
+    /// instead.
+    fn chroma_order(&self, target: &Nv12Target, fd: &OwnedFd, layout: v4l2::Layout) -> [f32; 16] {
+        // A per-phone answer, if someone wrote one: LEAPD_CHROMA, or the
+        // file ~/.config/leapd/chroma (`swap` or `normal`).
+        let file = std::env::var_os("HOME")
+            .map(|home| std::path::PathBuf::from(home).join(".config/leapd/chroma"))
+            .and_then(|path| std::fs::read_to_string(path).ok());
+        let chosen = std::env::var("LEAPD_CHROMA")
+            .ok()
+            .or(file)
+            .map(|value| value.trim().to_ascii_lowercase());
+        match chosen.as_deref() {
+            Some("swap") => {
+                crate::log("chroma: swapping Cb and Cr, as configured");
+                return CHROMA_SWAPPED;
+            }
+            Some("normal") => return CHROMA,
+            _ => {}
+        }
+        match self.probe_chroma(target, fd, layout) {
+            Ok((first, second)) if first > second.saturating_add(64) => {
+                crate::log(&format!(
+                    "this GPU writes GR88 with red high (chroma bytes {first}, {second} for red): swapping Cb and Cr"
+                ));
+                CHROMA_SWAPPED
+            }
+            Ok((first, second)) if second > first.saturating_add(64) => CHROMA,
+            Ok((first, second)) => {
+                crate::log(&format!("chroma check inconclusive (bytes {first}, {second}); assuming NV12 order"));
+                CHROMA
+            }
+            Err(error) => {
+                crate::log(&format!("chroma check failed ({error}); assuming NV12 order"));
+                CHROMA
+            }
+        }
+    }
+
+    /// Draws pure red through the chroma conversion into `target` and
+    /// returns the plane's first two bytes as they lie in memory.
+    fn probe_chroma(
+        &self,
+        target: &Nv12Target,
+        fd: &OwnedFd,
+        layout: v4l2::Layout,
+    ) -> Result<(u8, u8), Box<dyn Error>> {
+        // SAFETY: the context is current; the texture is ours and deleted
+        // before returning.
+        unsafe {
+            let texture = self.gl.create_texture()?;
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+            self.gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+            self.gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                1,
+                1,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&[255, 0, 0, 255])),
+            );
+            self.draw(texture, target.chroma, layout.width / 2, layout.height / 2, &CHROMA);
+            self.gl.finish();
+            self.gl.delete_texture(texture);
+        }
+        let offset = layout.chroma_offset as usize;
+        let length = offset + 2;
+        // SAFETY: maps the start of the encoder buffer read-only and unmaps
+        // it below; the device isn't using it yet.
+        unsafe {
+            let pointer = libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            );
+            if pointer == libc::MAP_FAILED {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let mut sync = DMA_BUF_SYNC_READ;
+            libc::ioctl(fd.as_raw_fd(), DMA_BUF_IOCTL_SYNC, &mut sync);
+            let bytes = std::slice::from_raw_parts(pointer as *const u8, length);
+            let pair = (bytes[offset], bytes[offset + 1]);
+            let mut sync = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END;
+            libc::ioctl(fd.as_raw_fd(), DMA_BUF_IOCTL_SYNC, &mut sync);
+            libc::munmap(pointer, length);
+            Ok(pair)
+        }
     }
 
     /// Imports a DMA-BUF image as a texture.
@@ -578,7 +706,7 @@ impl Gpu {
                     target.chroma,
                     width / 2,
                     height / 2,
-                    &CHROMA,
+                    &self.chroma,
                 );
                 // SAFETY: the context is current.
                 unsafe { self.gl.finish() };
@@ -843,6 +971,9 @@ pub fn stream(
                     }
                 };
                 gpu.scale(buffer, &mut Image::Slot(slot));
+                if stream.wants_key() {
+                    encoder.force_key_frame();
+                }
                 encoder.encode_now(slot, &mut bitstream, &mut |done| {
                     if !free.contains(&done) {
                         free.push(done)
@@ -859,6 +990,9 @@ pub fn stream(
                 let Image::Pixels(read) = image else {
                     unreachable!()
                 };
+                if stream.wants_key() {
+                    encoder.force_key_frame();
+                }
                 bitstream = encoder.encode(converter.convert(&read))?;
                 *pixels = read;
             }
@@ -1023,3 +1157,30 @@ ignore_events!(
     ext_image_capture_source_v1::ExtImageCaptureSourceV1,
     ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `matrix` (row-major) applied to (r, g, b, 1).
+    fn apply(matrix: &[f32; 16], rgb: [f32; 3]) -> [f32; 4] {
+        let v = [rgb[0], rgb[1], rgb[2], 1.0];
+        std::array::from_fn(|row| (0..4).map(|col| matrix[row * 4 + col] * v[col]).sum())
+    }
+
+    #[test]
+    fn red_has_low_cb_and_high_cr() {
+        // What chroma_order expects to read back: Cb about 102, Cr about 240.
+        let [cb, cr, ..] = apply(&CHROMA, [1.0, 0.0, 0.0]);
+        assert!((cb * 255.0 - 102.0).abs() < 2.0, "{cb}");
+        assert!((cr * 255.0 - 240.0).abs() < 2.0, "{cr}");
+        let [first, second, ..] = apply(&CHROMA_SWAPPED, [1.0, 0.0, 0.0]);
+        assert_eq!((first, second), (cr, cb));
+    }
+
+    #[test]
+    fn grey_has_neutral_chroma() {
+        let [cb, cr, ..] = apply(&CHROMA, [0.5, 0.5, 0.5]);
+        assert!((cb - 128.0 / 255.0).abs() < 1e-3 && (cr - 128.0 / 255.0).abs() < 1e-3);
+    }
+}

@@ -52,6 +52,114 @@ pub struct Stream {
     stop: Arc<AtomicBool>,
     start_ns: Option<u64>,
     pub geometry: Arc<Mutex<Geometry>>,
+    headers: Headers,
+}
+
+/// Keeps a stream decodable whatever the encoder does with its headers.
+///
+/// OpenH264 gives up on a slice it has no SPS/PPS for, and on a P-frame whose
+/// reference it never saw ("Native:18"). Some drivers send the sequence
+/// headers once per session, or in their own buffer, or ignore the request
+/// to repeat them. So: remember the newest SPS and PPS, put them in front of
+/// every IDR that lacks them, and hold back P-frames until a stream has had
+/// its first IDR, asking the encoder for one if it is slow to come.
+#[derive(Default)]
+struct Headers {
+    sps: Vec<u8>,
+    pps: Vec<u8>,
+    /// Whether this stream has sent an IDR the viewer can start from.
+    started: bool,
+    /// Frames held back since the stream began.
+    held: u32,
+    /// Whether the capture loop should make the next frame a key frame.
+    wants_key: bool,
+}
+
+/// What `Headers::fix` did to an access unit.
+#[derive(Debug, PartialEq)]
+enum Fixed {
+    Send(Vec<u8>),
+    /// A P-frame before any IDR: nothing could decode it.
+    Hold,
+}
+
+impl Headers {
+    fn restart(&mut self) {
+        self.started = false;
+        self.held = 0;
+        self.wants_key = false;
+    }
+
+    fn fix(&mut self, data: Vec<u8>) -> Fixed {
+        let mut has_sps = false;
+        let mut has_pps = false;
+        let mut idr_at = None;
+        let mut slices = false;
+        for (start, nal) in nal_units(&data) {
+            match nal.first().map(|byte| byte & 0x1f) {
+                Some(7) => {
+                    has_sps = true;
+                    self.sps = nal.to_vec();
+                }
+                Some(8) => {
+                    has_pps = true;
+                    self.pps = nal.to_vec();
+                }
+                Some(5) => {
+                    idr_at.get_or_insert(start);
+                    slices = true;
+                }
+                Some(1..=4) => slices = true,
+                _ => {}
+            }
+        }
+        if let Some(at) = idr_at {
+            self.started = true;
+            self.wants_key = false;
+            if (has_sps && has_pps) || self.sps.is_empty() || self.pps.is_empty() {
+                return Fixed::Send(data);
+            }
+            let mut out = Vec::with_capacity(data.len() + self.sps.len() + self.pps.len() + 8);
+            out.extend_from_slice(&data[..at]);
+            for header in [&self.sps, &self.pps] {
+                out.extend_from_slice(&[0, 0, 0, 1]);
+                out.extend_from_slice(header);
+            }
+            out.extend_from_slice(&data[at..]);
+            return Fixed::Send(out);
+        }
+        if slices && !self.started {
+            self.held += 1;
+            // Ask once, early, and again now and then in case it was missed.
+            if self.held % 30 == 1 {
+                self.wants_key = true;
+            }
+            return Fixed::Hold;
+        }
+        Fixed::Send(data)
+    }
+}
+
+/// The NAL units of an Annex-B stream: where each one's start code begins,
+/// and its bytes after the start code.
+fn nal_units(data: &[u8]) -> Vec<(usize, &[u8])> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 2 < data.len() {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            let code = if i > 0 && data[i - 1] == 0 { i - 1 } else { i };
+            starts.push((code, i + 3));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut units = Vec::with_capacity(starts.len());
+    for (n, &(code, body)) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).map_or(data.len(), |&(next, _)| next);
+        units.push((code, &data[body..end.max(body)]));
+    }
+    units
 }
 
 /// Bytes that may wait in the link before capture pauses: a few frames.
@@ -61,6 +169,7 @@ impl Stream {
     pub fn config(&mut self, width: u32, height: u32, encoder: &str) -> bool {
         log(&format!("streaming {width}x{height} via {encoder}"));
         self.start_ns = None;
+        self.headers.restart();
         self.sender.send(Msg::Video(Video::Config {
             width,
             height,
@@ -74,6 +183,15 @@ impl Stream {
         if data.is_empty() {
             return true;
         }
+        let data = match self.headers.fix(data) {
+            Fixed::Send(data) => data,
+            Fixed::Hold => {
+                if self.headers.held == 1 {
+                    log("the encoder started without a key frame; asking for one");
+                }
+                return !self.stopped();
+            }
+        };
         let start = *self.start_ns.get_or_insert(time_ns);
         let key = is_key(&data);
         self.sender.send(Msg::Video(Video::Frame {
@@ -81,6 +199,12 @@ impl Stream {
             key,
             data,
         }))
+    }
+
+    /// Whether the next frame should be a key frame (the encoder is asked
+    /// once per call that returns true).
+    pub fn wants_key(&mut self) -> bool {
+        std::mem::take(&mut self.headers.wants_key)
     }
 
     pub fn screen_off(&mut self) {
@@ -182,6 +306,7 @@ pub fn run(channel: Channel, options: MirrorOptions) -> Result<()> {
         sender,
         stop: stop.clone(),
         start_ns: None,
+        headers: Headers::default(),
         geometry,
     };
     let result = capture_loop(&session, &options, &mut stream);
@@ -260,5 +385,61 @@ mod tests {
     fn key_frames_are_found() {
         assert!(is_key(&[0, 0, 0, 1, 0x67, 0, 0, 0, 1, 0x65]));
         assert!(!is_key(&[0, 0, 0, 1, 0x41, 0x9a]));
+    }
+}
+
+#[cfg(test)]
+mod headers_tests {
+    use super::*;
+
+    const SPS: &[u8] = &[0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1f];
+    const PPS: &[u8] = &[0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80];
+    const IDR: &[u8] = &[0, 0, 0, 1, 0x65, 0x88, 0x84];
+    const P: &[u8] = &[0, 0, 0, 1, 0x41, 0x9a, 0x02];
+
+    fn join(parts: &[&[u8]]) -> Vec<u8> {
+        parts.concat()
+    }
+
+    #[test]
+    fn complete_key_frames_pass_untouched() {
+        let mut headers = Headers::default();
+        let frame = join(&[SPS, PPS, IDR]);
+        assert_eq!(headers.fix(frame.clone()), Fixed::Send(frame));
+        assert_eq!(headers.fix(P.to_vec()), Fixed::Send(P.to_vec()));
+    }
+
+    #[test]
+    fn bare_idrs_get_the_last_headers() {
+        let mut headers = Headers::default();
+        // Headers in a buffer of their own, then the picture.
+        let alone = join(&[SPS, PPS]);
+        assert_eq!(headers.fix(alone.clone()), Fixed::Send(alone));
+        assert_eq!(headers.fix(IDR.to_vec()), Fixed::Send(join(&[SPS, PPS, IDR])));
+        // A later IDR without them gets them too.
+        assert_eq!(headers.fix(P.to_vec()), Fixed::Send(P.to_vec()));
+        assert_eq!(headers.fix(IDR.to_vec()), Fixed::Send(join(&[SPS, PPS, IDR])));
+    }
+
+    #[test]
+    fn p_frames_wait_for_a_key_frame() {
+        let mut headers = Headers::default();
+        assert_eq!(headers.fix(P.to_vec()), Fixed::Hold);
+        assert!(headers.wants_key);
+        headers.wants_key = false;
+        assert_eq!(headers.fix(P.to_vec()), Fixed::Hold);
+        assert!(!headers.wants_key);
+        let key = join(&[SPS, PPS, IDR]);
+        assert_eq!(headers.fix(key.clone()), Fixed::Send(key));
+        assert_eq!(headers.fix(P.to_vec()), Fixed::Send(P.to_vec()));
+        // A new stream starts over.
+        headers.restart();
+        assert_eq!(headers.fix(P.to_vec()), Fixed::Hold);
+    }
+
+    #[test]
+    fn three_byte_start_codes_count() {
+        let units = nal_units(&[0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3]);
+        assert_eq!(units, vec![(0, &[0x67, 1, 2][..]), (6, &[0x68, 3][..])]);
     }
 }

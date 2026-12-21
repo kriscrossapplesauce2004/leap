@@ -90,10 +90,14 @@ enum MouseTouch {
 pub fn run(options: Options, host: String) -> Result<()> {
     // Keys go over as raw codes, so compose sequences are never used; and
     // ChromeOS's libxkbcommon is older than its own Compose file, which
-    // fills the terminal with errors. An empty table instead. No other
-    // threads exist yet.
+    // fills the terminal with errors. A table with nothing in it instead
+    // (xkbcommon maps the file, so not /dev/null). No other threads exist
+    // yet.
     if std::env::var_os("XCOMPOSEFILE").is_none() {
-        unsafe { std::env::set_var("XCOMPOSEFILE", "/dev/null") };
+        let empty = std::env::temp_dir().join("leap-viewer-compose");
+        if std::fs::write(&empty, "# leap-viewer: keys go over as raw codes\n").is_ok() {
+            unsafe { std::env::set_var("XCOMPOSEFILE", &empty) };
+        }
     }
     let connection = Connection::connect_to_env()
         .context("no Wayland display (WAYLAND_DISPLAY, XDG_RUNTIME_DIR)")?;

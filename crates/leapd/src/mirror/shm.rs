@@ -297,6 +297,9 @@ pub fn stream(
         }
         let (software, converter, ..) = encoder.as_mut().expect("encoder");
         let yuv = converter.convert(current.pixels());
+        if stream.wants_key() {
+            software.force_key_frame();
+        }
         let data = software.encode(yuv)?;
         let time = state.ready.unwrap_or_else(monotonic_ns);
         if !stream.frame(time, data) {

@@ -51,6 +51,7 @@ const H264_PROFILE_CONSTRAINED_BASELINE: i32 = 1;
 /// SPS and PPS before every IDR, where the driver offers it.
 const CID_PREPEND_SPSPPS_TO_IDR: u32 = CID_CODEC_BASE + 644;
 const CID_REPEAT_SEQ_HEADER: u32 = CID_CODEC_BASE + 226;
+const CID_FORCE_KEY_FRAME: u32 = CID_CODEC_BASE + 229;
 
 /// Input buffers: one shown, one being drawn, the rest in the encoder.
 const INPUTS: u32 = 5;
@@ -441,6 +442,7 @@ impl Encoder {
         };
         if ioctl(&file, S_CTRL, &mut profile).is_err() {
             profile.value = H264_PROFILE_HIGH;
+            crate::log("the encoder has no constrained baseline; using High");
             ioctl(&file, S_CTRL, &mut profile)
                 .map_err(|error| io::Error::other(format!("H.264 profile: {error}")))?;
         }
@@ -567,6 +569,18 @@ impl Encoder {
         self.queued[index] = true;
         self.frames += 1;
         self.pump(false, out, released)
+    }
+
+    /// Makes the next frame an IDR, where the driver can.
+    pub fn force_key_frame(&self) {
+        let _ = ioctl(
+            &self.file,
+            S_CTRL,
+            &mut Control {
+                id: CID_FORCE_KEY_FRAME,
+                value: 1,
+            },
+        );
     }
 
     /// Encodes input `index` and waits for its bitstream, so each frame

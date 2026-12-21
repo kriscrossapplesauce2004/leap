@@ -40,6 +40,11 @@ impl SoftwareEncoder {
         })
     }
 
+    /// Makes the next frame an IDR.
+    pub fn force_key_frame(&mut self) {
+        self.encoder.force_intra_frame();
+    }
+
     /// Encodes one I420 picture of this encoder's size.
     pub fn encode(&mut self, yuv: Vec<u8>) -> Result<Vec<u8>> {
         let picture = YUVBuffer::from_vec(yuv, self.width as usize, self.height as usize);
