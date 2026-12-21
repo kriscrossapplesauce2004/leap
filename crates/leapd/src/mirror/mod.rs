@@ -144,7 +144,7 @@ pub fn run(channel: Channel, options: MirrorOptions) -> Result<()> {
     let mut devices = if options.control {
         Some(uinput::Devices::create().context(
             "cannot create input devices: /dev/uinput is not writable \
-             (install leapd's package for its udev rule, or mirror with --no-control)",
+             (run `leap setup`, or mirror with --no-control)",
         )?)
     } else {
         None

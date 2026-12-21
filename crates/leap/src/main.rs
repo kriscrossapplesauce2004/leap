@@ -506,7 +506,7 @@ fn info(session: &Session) -> Result<i32> {
         if info.input {
             "uinput (mirroring can touch and type)"
         } else {
-            "unavailable: /dev/uinput is not writable (install leapd's package for its udev rule)"
+            "unavailable: /dev/uinput is not writable (run `leap setup`)"
         }
     );
     let _ = yes_no;

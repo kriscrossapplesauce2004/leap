@@ -33,7 +33,7 @@ pub struct SshTarget {
     pub ssh: OsString,
     pub ssh_args: Vec<OsString>,
     /// The remote command. The default finds leapd on PATH or in
-    /// ~/.local/bin, where `leap bootstrap` puts it.
+    /// ~/.local/bin, where `leap setup` puts it.
     pub remote_command: String,
 }
 
@@ -51,7 +51,8 @@ impl SshTarget {
         }
     }
 
-    /// An `ssh` command for this target running `remote`.
+    /// An `ssh` command for this target running `remote`, a POSIX sh script
+    /// whatever the account's login shell is.
     pub fn command(&self, remote: &str) -> Command {
         let mut ssh = Command::new(&self.ssh);
         // No terminal: the stream is binary. BatchMode fails fast instead of
@@ -63,9 +64,31 @@ impl SshTarget {
         if let Some(port) = self.port {
             ssh.arg("-p").arg(port.to_string());
         }
-        ssh.args(&self.ssh_args).arg("--").arg(&self.host).arg(remote);
+        ssh.args(&self.ssh_args)
+            .arg("--")
+            .arg(&self.host)
+            .arg(in_sh(remote));
         ssh
     }
+}
+
+/// `script` as a remote command line that runs it with /bin/sh under any
+/// login shell. sshd hands the command to the account's shell, and fish
+/// (Denial's default) reads sh differently: `set -e` erases a variable, and
+/// "$PATH" joins a list with spaces. Fish also treats a backslash before a
+/// backslash or quote as an escape inside single quotes, so both go outside
+/// the quotes, where sh and fish read `\\` and `\'` the same way.
+pub fn in_sh(script: &str) -> String {
+    let mut line = String::from("exec /bin/sh -c '");
+    for c in script.chars() {
+        match c {
+            '\'' => line.push_str(r"'\''"),
+            '\\' => line.push_str(r"'\\'"),
+            c => line.push(c),
+        }
+    }
+    line.push('\'');
+    line
 }
 
 /// A connected leapd.
@@ -107,7 +130,7 @@ impl Session {
                     ssh.host
                 ),
                 (Target::Ssh(_), Some(127)) => anyhow!(
-                    "leapd is not installed on the phone; install the leapd package or run `leap bootstrap`"
+                    "leapd is not installed on the phone; run `leap setup` (or install the leapd package)"
                 ),
                 _ => anyhow!(error).context("leapd did not start"),
             });
@@ -172,5 +195,17 @@ impl Drop for Session {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod quoting_tests {
+    use super::in_sh;
+
+    #[test]
+    fn wraps_scripts_for_any_shell() {
+        assert_eq!(in_sh("true"), "exec /bin/sh -c 'true'");
+        assert_eq!(in_sh("echo 'a'"), r"exec /bin/sh -c 'echo '\''a'\'''");
+        assert_eq!(in_sh(r"printf '%s\n'"), r"exec /bin/sh -c 'printf '\''%s'\\'n'\'''");
     }
 }

@@ -285,8 +285,8 @@ fn add_key_with_existing_login(connection: &Connection, host: &str, key: &str) -
     let output = ssh
         .arg("--")
         .arg(host)
-        // sh -c: whatever the login shell is (fish on Denial).
-        .arg(format!("sh -c {}", shell_quote(&script)))
+        // Through sh, whatever the login shell is (fish on Denial).
+        .arg(leap_client::in_sh(&script))
         .stdin(Stdio::inherit())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -297,10 +297,6 @@ fn add_key_with_existing_login(connection: &Connection, host: &str, key: &str) -
     } else {
         Err(last_line(&output.stderr))
     }
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 fn valid_user(name: &str) -> bool {
