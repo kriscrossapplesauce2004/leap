@@ -173,6 +173,8 @@ EOF
     chmod 755 "$bin/leap.new" && mv -f "$bin/leap.new" "$bin/leap"
     command -v ssh >/dev/null 2>&1 || say "warning: no ssh here; leap needs it"
     if [ ! -f "$etc/id_ed25519" ]; then
+        # A leftover public half alone would be offered and then fail.
+        rm -f "$etc/id_ed25519.pub"
         if command -v ssh-keygen >/dev/null 2>&1; then
             ssh-keygen -q -t ed25519 -N '' -C leap-chromeos -f "$etc/id_ed25519"
         else

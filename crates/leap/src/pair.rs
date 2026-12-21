@@ -161,6 +161,15 @@ fn local_key(connection: &Connection) -> Result<(PathBuf, String)> {
         }
     };
     let public = pub_of(&private);
+    if public.is_file() && !private.exists() {
+        // A public key without its private half offers fine and then can't
+        // sign: every login fails with "no such identity". Start over.
+        eprintln!(
+            "leap: {} has no private key next to it; making a new key pair",
+            public.display()
+        );
+        std::fs::remove_file(&public).with_context(|| format!("removing {}", public.display()))?;
+    }
     if !public.is_file() {
         if private.exists() {
             bail!(
@@ -725,6 +734,34 @@ pub fn pair(connection: &Connection, explicit: bool) -> Result<Paired> {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn remakes_a_key_missing_its_private_half() {
+        let dir = std::env::temp_dir().join(format!("leap-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let private = dir.join("id_ed25519");
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&private)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let old = std::fs::read_to_string(pub_of(&private)).unwrap();
+        std::fs::remove_file(&private).unwrap();
+        let connection = Connection {
+            host: None,
+            port: None,
+            ssh: "ssh".into(),
+            ssh_options: vec![format!("IdentityFile={}", private.display())],
+            local: None,
+        };
+        let (public, key) = local_key(&connection).unwrap();
+        assert!(private.is_file(), "the private half is back");
+        assert_eq!(public, pub_of(&private));
+        assert!(!old.contains(key.split_whitespace().nth(1).unwrap()), "a new key");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn splits_hosts() {
