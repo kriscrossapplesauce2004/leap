@@ -206,19 +206,92 @@ fn pub_of(private: &Path) -> PathBuf {
     name.into()
 }
 
-/// Whether ssh logs in with keys alone.
-fn can_log_in(connection: &Connection, host: &str) -> bool {
+/// Whether ssh logs in with leap's settings (and so leap's key) alone; on
+/// failure, what ssh said.
+fn try_log_in(connection: &Connection, host: &str) -> Result<(), String> {
     let mut probe = connection.clone();
     probe.host = Some(host.to_string());
     let Target::Ssh(ssh) = probe.target() else {
-        return true;
+        return Ok(());
     };
-    ssh.command("true")
+    let output = ssh
+        .command("true")
         .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("could not run ssh: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(last_line(&output.stderr))
+}
+
+fn last_line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("Warning: Permanently added"))
+        .last()
+        .unwrap_or("ssh failed")
+        .to_string()
+}
+
+/// The ssh options minus any IdentityFile: an explicit IdentityFile stops
+/// ssh from trying the usual ~/.ssh keys, which may well be what already
+/// gets in (the ChromeOS wrapper passes leap's own key that way).
+fn plain_options(connection: &Connection) -> Vec<String> {
+    connection
+        .ssh_options
+        .iter()
+        .filter(|option| {
+            !option
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("IdentityFile"))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Adds `key` to the phone's authorized_keys through ssh as the person
+/// already logs in (their keys, agent and ~/.ssh/config; on a terminal ssh
+/// may ask for a key's passphrase). Err with what ssh said when that
+/// doesn't get in either.
+fn add_key_with_existing_login(connection: &Connection, host: &str, key: &str) -> Result<(), String> {
+    let script = format!(
+        "set -e; k='{key}'; umask 077; mkdir -p \"$HOME/.ssh\"; \
+         touch \"$HOME/.ssh/authorized_keys\"; \
+         grep -qxF \"$k\" \"$HOME/.ssh/authorized_keys\" || printf '%s\\n' \"$k\" >> \"$HOME/.ssh/authorized_keys\"; \
+         chmod 700 \"$HOME/.ssh\"; chmod 600 \"$HOME/.ssh/authorized_keys\""
+    );
+    let mut ssh = Command::new(&connection.ssh);
+    ssh.args(["-T", "-o", "ConnectTimeout=6"]);
+    if !std::io::stdin().is_terminal() {
+        ssh.args(["-o", "BatchMode=yes"]);
+    }
+    if let Some(port) = connection.port {
+        ssh.arg("-p").arg(port.to_string());
+    }
+    for option in plain_options(connection) {
+        ssh.arg("-o").arg(option);
+    }
+    let output = ssh
+        .arg("--")
+        .arg(host)
+        // sh -c: whatever the login shell is (fish on Denial).
+        .arg(format!("sh -c {}", shell_quote(&script)))
+        .stdin(Stdio::inherit())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("could not run ssh: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(last_line(&output.stderr))
+    }
+}
+
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 fn valid_user(name: &str) -> bool {
@@ -407,15 +480,57 @@ pub fn pair(connection: &Connection, explicit: bool) -> Result<Paired> {
         }
     };
 
-    // 2. Do keys already work?
-    let mut user = user;
-    if can_log_in(connection, &with_user(&user)) {
-        remember(&user);
-        return Ok(Paired { host: with_user(&user) });
+    // 2. Who on the phone? Guessing this computer's user name would only
+    // mean failed logins as someone who isn't there.
+    let mut user = user.or_else(|| saved.user.clone());
+    if user.is_none() && is_ip(&address) {
+        user = ask("leap: your account name on the phone (the one you made in its setup): ")
+            .filter(|name| valid_user(name));
+        if user.is_some() {
+            remember(&user);
+        }
     }
 
-    // 3. Register the key.
+    // 3. Does leap's key already get in?
+    let host = with_user(&user);
+    eprintln!("leap: checking ssh {host} with leap's key…");
+    match try_log_in(connection, &host) {
+        Ok(()) => {
+            eprintln!("leap: it works");
+            remember(&user);
+            return Ok(Paired { host });
+        }
+        Err(said) => eprintln!("leap: not yet ({said})"),
+    }
+
+    // 4. Does an SSH login that already works get in? Then use it to add
+    // leap's key for good.
     let (public, key) = local_key(connection)?;
+    eprintln!("leap: trying your usual SSH login, to add leap's key with it…");
+    match add_key_with_existing_login(connection, &host, &key) {
+        Ok(()) => {
+            eprintln!("leap: added leap's key to the phone's ~/.ssh/authorized_keys");
+            // sshd may want a moment, or the cable may blink: a few tries.
+            let mut said = String::new();
+            for attempt in 0..5 {
+                if attempt > 0 {
+                    thread::sleep(Duration::from_secs(2));
+                }
+                match try_log_in(connection, &host) {
+                    Ok(()) => {
+                        eprintln!("leap: paired: ssh {host} works with leap's key");
+                        remember(&user);
+                        return Ok(Paired { host });
+                    }
+                    Err(error) => said = error,
+                }
+            }
+            bail!("added the key, but ssh with it still fails: {said}");
+        }
+        Err(said) => eprintln!("leap: that doesn't get in either ({said})"),
+    }
+
+    // 5. No way in from here: register the key from the phone's side.
     let phone_ip: Option<IpAddr> = (address.as_str(), port)
         .to_socket_addrs()
         .ok()
@@ -520,18 +635,24 @@ pub fn pair(connection: &Connection, explicit: bool) -> Result<Paired> {
     eprintln!("  Waiting… (Ctrl-C to give up)");
 
     let started = Instant::now();
-    let mut last_try = Instant::now();
+    // ssh is tried only once there's reason to: the phone reported its
+    // account (the key is in), or fastboot flashed the key. Blind polling
+    // would only pile up failed logins.
+    let mut next_try: Option<Instant> = None;
+    let mut tries = 0;
     let mut flashed: Option<Instant> = None;
     let result = loop {
         while let Ok(event) = events.try_recv() {
             match event {
                 Event::Served => eprintln!("leap: the phone fetched the key script"),
                 Event::User(name) => {
-                    eprintln!("leap: the phone's account is {name}");
+                    eprintln!("leap: the phone added the key for {name}");
                     if user.as_deref() != Some(&name) {
                         user = Some(name);
+                        remember(&user);
                     }
-                    last_try = Instant::now() - Duration::from_secs(60);
+                    next_try = Some(Instant::now());
+                    tries = 0;
                 }
             }
         }
@@ -545,20 +666,32 @@ pub fn pair(connection: &Connection, explicit: bool) -> Result<Paired> {
             quiet("fastboot", &["reboot"]);
             eprintln!("leap: key flashed; the phone is restarting (this takes a minute)");
             flashed = Some(Instant::now());
-            if user.is_none() {
-                user = ask("leap: the phone's account name (the one you made in its setup): ")
-                    .filter(|name| valid_user(name));
-            }
+            next_try = Some(Instant::now() + Duration::from_secs(20));
+            tries = 0;
         }
-        let wait = if flashed.is_some() { 5 } else { 4 };
-        if last_try.elapsed() >= Duration::from_secs(wait) {
-            last_try = Instant::now();
+        if next_try.is_some_and(|at| Instant::now() >= at) {
             let host = with_user(&user);
-            if (!is_ip(&address) || open(&address, port, Duration::from_secs(2)))
-                && can_log_in(connection, &host)
-            {
-                break Ok(host);
+            tries += 1;
+            if is_ip(&address) && !open(&address, port, Duration::from_secs(2)) {
+                eprintln!("leap: the phone doesn't answer on {address} yet");
+            } else {
+                eprintln!("leap: checking ssh {host}…");
+                match try_log_in(connection, &host) {
+                    Ok(()) => break Ok(host),
+                    Err(said) => eprintln!("leap: not yet: {said}"),
+                }
             }
+            // After a flash the phone takes a minute to boot; otherwise a
+            // few quick retries ride out a blinking cable.
+            let limit = if flashed.is_some() { 12 } else { 5 };
+            next_try = if tries < limit {
+                Some(Instant::now() + Duration::from_secs(if flashed.is_some() { 10 } else { 3 }))
+            } else {
+                eprintln!(
+                    "leap: still no luck. Check the cable (ping {address}), then run `leap pair` again."
+                );
+                None
+            };
         }
         if started.elapsed() > Duration::from_secs(30 * 60) {
             break Err(anyhow::anyhow!("gave up waiting for the key to land"));
